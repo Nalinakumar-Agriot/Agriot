@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "12565808888",
+    "project_id": "agriot-df72d",
+    "storage_bucket": "agriot-df72d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:12565808888:android:12cbd1be1f19e42148dd0d",
+        "android_client_info": {
+          "package_name": "com.eibs.agriot"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOcZk46GGlm9T_yqX7FqONGLSkK6bDwpQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

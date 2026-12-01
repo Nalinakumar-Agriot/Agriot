@@ -1,0 +1,155 @@
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import '../model/trade_outstanding_model.dart';
+import '../model/trade_customer_model.dart';
+import '../repository/outstanding_repository.dart';
+import '../repository/trade_sales_ledger_repository.dart';
+
+class OutstandingPaymentController extends GetxController {
+  final OutstandingRepository _repository = OutstandingRepository();
+  final TradeSalesLedgerRepository _customerRepository =
+      TradeSalesLedgerRepository();
+
+  final Rx<TradeOutstandingListResponse> outstandings =
+      Rx<TradeOutstandingListResponse>(
+    TradeOutstandingListResponse(count: 0, results: []),
+  );
+  final RxBool isLoading = true.obs;
+  final RxString error = ''.obs;
+  final RxString selectedFilter = 'All'.obs;
+
+  final RxDouble totalReceivables = 0.0.obs;
+  final RxDouble totalPaid = 0.0.obs;
+  final RxInt overdueCount = 0.obs;
+  final RxInt pendingCount = 0.obs;
+  final RxInt settledCount = 0.obs;
+
+  final RxList<TradeCustomer> customers = <TradeCustomer>[].obs;
+  final RxBool isLoadingCustomers = false.obs;
+
+  final RxSet<int> settlingIds = <int>{}.obs;
+
+  @override
+  void onInit() {
+    super.onInit();
+    fetchOutstandings();
+    fetchSummary();
+    fetchCustomers();
+  }
+
+  Future<void> fetchOutstandings() async {
+    try {
+      isLoading(true);
+      error('');
+      final result = await _repository.getCustomerOutstandings(
+        status: selectedFilter.value == 'All' ? null : selectedFilter.value,
+      );
+      outstandings.value = result;
+    } catch (e) {
+      error(e.toString());
+    } finally {
+      isLoading(false);
+    }
+  }
+
+  Future<void> fetchSummary() async {
+    try {
+      final result = await _repository.getOutstandingSummary();
+      totalReceivables.value =
+          (result['total_receivables'] ?? 0).toDouble();
+      totalPaid.value = (result['total_paid'] ?? 0).toDouble();
+      overdueCount.value = result['overdue_count'] ?? 0;
+      pendingCount.value = result['pending_count'] ?? 0;
+      settledCount.value = result['settled_count'] ?? 0;
+    } catch (_) {}
+  }
+
+  Future<void> fetchCustomers() async {
+    try {
+      isLoadingCustomers(true);
+      final result = await _customerRepository.getCustomers(pageSize: 100);
+      customers.assignAll(result.results);
+    } catch (_) {
+    } finally {
+      isLoadingCustomers(false);
+    }
+  }
+
+  Future<void> settleOutstanding({
+    required int outstandingId,
+    required String paymentType,
+    required double amountPaid,
+    String paymentMethod = 'Cash',
+    String notes = '',
+  }) async {
+    settlingIds.add(outstandingId);
+    try {
+      await _repository.settleOutstanding(
+        outstandingId: outstandingId,
+        paymentType: paymentType,
+        amountPaid: amountPaid,
+        paymentMethod: paymentMethod,
+        notes: notes,
+      );
+      Get.back();
+      Get.snackbar(
+        'Payment Recorded',
+        'Payment of ₹${amountPaid.toStringAsFixed(2)} recorded successfully',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: const Color(0xFF10B981),
+        colorText: Colors.white,
+      );
+      fetchOutstandings();
+      fetchSummary();
+    } catch (e) {
+      Get.snackbar(
+        'Error',
+        'Failed to record payment: $e',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: const Color(0xFFEF4444),
+        colorText: Colors.white,
+      );
+    } finally {
+      settlingIds.remove(outstandingId);
+    }
+  }
+
+  Future<void> addInvoice({
+    int? customerId,
+    String? invoiceNo,
+    required String dueDate,
+    required double amountTotal,
+  }) async {
+    try {
+      await _repository.addInvoice(
+        customerId: customerId,
+        invoiceNo: invoiceNo,
+        dueDate: dueDate,
+        amountTotal: amountTotal,
+      );
+      Get.back();
+      Get.snackbar(
+        'Invoice Added',
+        'Outstanding invoice created successfully',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: const Color(0xFF10B981),
+        colorText: Colors.white,
+      );
+      fetchOutstandings();
+      fetchSummary();
+    } catch (e) {
+      Get.snackbar(
+        'Error',
+        'Failed to add invoice: $e',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: const Color(0xFFEF4444),
+        colorText: Colors.white,
+      );
+    }
+  }
+
+  void onFilterChanged(String filter) {
+    selectedFilter.value = filter;
+    fetchOutstandings();
+  }
+}
