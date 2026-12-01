@@ -36,6 +36,22 @@ def inventory_layout(item, category_layouts=None):
     return 'warehouse'
 
 
+def inventory_kind(item, layouts=None):
+    from apps.superadmin.models import InventoryCategory
+
+    category = (item.category or '').strip().lower()
+    if layouts is None:
+        layout = InventoryCategory.objects.filter(name__iexact=category).values_list('layout_type', flat=True).first()
+    else:
+        layout = layouts.get(category)
+    if (layout or '').casefold() == 'machinery & tools':
+        return 'machinery'
+    kind = inventory_layout(item, {category: layout})
+    if kind == 'warehouse' and (item.license_plate or item.rental_available):
+        return 'machinery'
+    return kind
+
+
 def consume_stock(*, farmer, item_id, quantity, farm, crop_split=None, fuel_only=False, vehicle=None):
     """Call inside an atomic transaction; equipment itself is never consumed."""
     try:
@@ -47,7 +63,7 @@ def consume_stock(*, farmer, item_id, quantity, farm, crop_split=None, fuel_only
     item = FarmerInventory.objects.select_for_update().filter(pk=item_id, farmer=farmer).first()
     if not item:
         raise ValueError('The selected inventory item was not found.')
-    if is_equipment(item):
+    if inventory_kind(item) != 'warehouse' or is_equipment(item):
         raise ValueError('A vehicle or tool cannot be consumed as stock. Select a fuel inventory item instead.')
     if fuel_only and not is_fuel(item):
         raise ValueError('Select a petrol or diesel fuel inventory item.')

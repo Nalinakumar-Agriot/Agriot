@@ -463,6 +463,8 @@ document.addEventListener('DOMContentLoaded', function() {
     if (addTaskModal) {
         addTaskModal.addEventListener('show.bs.modal', function() {
             $('#add_worker_id').val([]).trigger('change');
+            var farmSel = document.getElementById('farmSelect');
+            loadSplits(farmSel ? (farmSel.value || '') : '');
         });
     }
 });
@@ -830,11 +832,25 @@ function openEditModal(taskId, title, description, priority, workTimeline, split
     // Set Farm and dynamic Crop splits selection
     var farmSelect = document.getElementById('edit_farm_id');
     if (farmSelect) {
+        if (farmId && !farmSelect.querySelector('option[value="' + farmId + '"]')) {
+            var tempOpt = document.createElement('option');
+            tempOpt.value = farmId;
+            tempOpt.textContent = 'Farm #' + farmId + ' (Inactive)';
+            tempOpt.disabled = true;
+            farmSelect.appendChild(tempOpt);
+        }
         farmSelect.value = farmId || '';
         loadEditSplits(farmId || '');
     }
     var cropSelect = document.getElementById('edit_splitSelect');
     if (cropSelect) {
+        if (splitId && !cropSelect.querySelector('option[value="' + splitId + '"]')) {
+            var tempCropOpt = document.createElement('option');
+            tempCropOpt.value = splitId;
+            tempCropOpt.textContent = 'Crop #' + splitId + ' (Inactive)';
+            tempCropOpt.disabled = true;
+            cropSelect.appendChild(tempCropOpt);
+        }
         cropSelect.value = splitId || '';
     }
 
@@ -966,6 +982,7 @@ function deleteQuickMasterItem(itemType, itemId, itemName, containerId, countBad
                                     opt.remove();
                                 }
                             });
+                            if (window.jQuery && ($(sel).hasClass('select2-hidden-accessible') || $(sel).data('select2'))) $(sel).trigger('change');
                         });
                     });
                 }
@@ -980,12 +997,14 @@ function deleteQuickMasterItem(itemType, itemId, itemName, containerId, countBad
 
                 loadQuickMasterItemsList(itemType, containerId, countBadgeId, selectSelectors);
             } else {
-                if (typeof Swal !== 'undefined') {
+                if (typeof window.showQuickDeleteError === 'function') {
+                    window.showQuickDeleteError(data.error || 'Failed to delete option');
+                } else if (typeof Swal !== 'undefined') {
                     Swal.fire({
-                        icon: 'error',
-                        title: 'Error',
+                        icon: 'warning',
+                        title: 'Cannot Delete',
                         text: data.error || 'Failed to delete option',
-                        customClass: { popup: 'rounded-4' }
+                        customClass: { popup: 'rounded-4 compact-swal-modal' }
                     });
                 } else {
                     alert(data.error || 'Failed to delete option');
@@ -1194,13 +1213,73 @@ function submitEditTask() {
 }
 
 // Delete task
-function deleteTask(taskId) {
-    if (!confirm('Delete this task?')) return;
-    fetch("{% url 'delete_task' %}", {
-        method: 'POST',
-        headers: {'X-CSRFToken': getCsrf(), 'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'task_id=' + taskId
-    }).then(() => location.reload());
+function deleteTask(taskId, taskTitle) {
+    var titleDisplay = taskTitle ? '"' + String(taskTitle).replace(/</g, '&lt;') + '"' : 'this task';
+    if (typeof Swal !== 'undefined') {
+        Swal.fire({
+            title: '<span style="font-size: 19px; font-weight: 700; color: #1e293b;">Delete Task?</span>',
+            html: '<div class="text-muted fs-6 mb-2">Are you sure you want to delete <strong class="text-dark">' + titleDisplay + '</strong>?</div>' +
+                  '<div class="text-danger small"><i class="ri-error-warning-line me-1"></i>This action cannot be undone.</div>',
+            icon: 'warning',
+            iconColor: '#dc2626',
+            showCancelButton: true,
+            confirmButtonText: '<i class="ri-delete-bin-line me-1"></i> Yes, Delete',
+            cancelButtonText: 'Cancel',
+            confirmButtonColor: '#dc2626',
+            cancelButtonColor: '#94a3b8',
+            reverseButtons: true,
+            focusCancel: true,
+            customClass: {
+                popup: 'rounded-4 shadow-lg border-0 p-3',
+                confirmButton: 'btn btn-danger btn-sm px-3 py-2 rounded-3 fw-semibold shadow-sm',
+                cancelButton: 'btn btn-light btn-sm px-3 py-2 rounded-3 fw-medium text-secondary me-2 border',
+                actions: 'gap-2 mt-3'
+            },
+            buttonsStyling: false
+        }).then((result) => {
+            if (result.isConfirmed) {
+                fetch("{% url 'delete_task' %}", {
+                    method: 'POST',
+                    headers: {'X-CSRFToken': getCsrf(), 'Content-Type': 'application/x-www-form-urlencoded'},
+                    body: 'task_id=' + taskId
+                })
+                .then(r => r.json())
+                .then(res => {
+                    if (res && res.success) {
+                        Swal.fire({
+                            icon: 'success',
+                            title: 'Deleted!',
+                            text: 'Task has been deleted successfully.',
+                            showConfirmButton: false,
+                            timer: 1200
+                        }).then(() => location.reload());
+                    } else {
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Cannot Delete Task',
+                            text: (res && res.error) || 'Failed to delete task.',
+                            confirmButtonColor: '#dc2626'
+                        });
+                    }
+                })
+                .catch(err => {
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'Error',
+                        text: 'Network error while deleting task: ' + err,
+                        confirmButtonColor: '#dc2626'
+                    });
+                });
+            }
+        });
+    } else {
+        if (!confirm('Delete ' + titleDisplay + '?')) return;
+        fetch("{% url 'delete_task' %}", {
+            method: 'POST',
+            headers: {'X-CSRFToken': getCsrf(), 'Content-Type': 'application/x-www-form-urlencoded'},
+            body: 'task_id=' + taskId
+        }).then(() => location.reload());
+    }
 }
 
 // Status update
@@ -1352,7 +1431,7 @@ function updateStatus(taskId, status) {
     <div class="farmer-filter-controls flex-wrap">
       <select class="form-select form-select-sm w-auto" id="filterFarm" onchange="applyFilters()">
         <option value="">All Farm Lands</option>
-        {% for f in farms %}
+        {% for f in all_farms|default:farms %}
         <option value="{{ f.land_name }}">{{ f.land_name }}</option>
         {% endfor %}
       </select>
@@ -1526,7 +1605,7 @@ function updateStatus(taskId, status) {
             <i class="ri-pencil-line fs-5"></i>
           </button>
           {% endif %}
-          <button class="btn btn-icon btn-label-danger rounded-circle btn-sm" onclick="deleteTask({{ task.id }})" title="Delete">
+          <button class="btn btn-icon btn-label-danger rounded-circle btn-sm" onclick="deleteTask({{ task.id }}, '{{ task.title|escapejs }}')" title="Delete">
             <i class="ri-delete-bin-line fs-5"></i>
           </button>
         </div>
@@ -1724,7 +1803,7 @@ function updateStatus(taskId, status) {
                   <i class="ri-pencil-line fs-5"></i>
                 </button>
                 {% endif %}
-                <button class="btn btn-icon btn-label-danger rounded-circle btn-sm" onclick="deleteTask({{ task.id }})" title="Delete">
+                <button class="btn btn-icon btn-label-danger rounded-circle btn-sm" onclick="deleteTask({{ task.id }}, '{{ task.title|escapejs }}')" title="Delete">
                   <i class="ri-delete-bin-line fs-5"></i>
                 </button>
               </div>
@@ -1803,18 +1882,6 @@ function updateStatus(taskId, status) {
               <label class="form-label">Crop</label>
               <select name="split_id" class="form-select" id="splitSelect">
                 <option value="">None / Select Farm First</option>
-                {% for split in crop_splits %}
-                <option value="{{ split.id }}" data-farm="{{ split.farm.id }}">
-                  {{ split.crop.name|default:"Unknown" }} ({{ split.farm.land_name }})
-                </option>
-                {% endfor %}
-              </select>
-              <select class="split-option-template d-none" style="display: none !important;" aria-hidden="true" tabindex="-1">
-                {% for split in crop_splits %}
-                <option value="{{ split.id }}" data-farm="{{ split.farm.id }}">
-                  {{ split.crop.name|default:"Unknown" }} ({{ split.farm.land_name }})
-                </option>
-                {% endfor %}
               </select>
             </div>
           
@@ -1930,26 +1997,70 @@ function updateStatus(taskId, status) {
 </div>
 
 <script>
+// Global crop splits list
+var ALL_CROP_SPLITS = [
+    {% for split in crop_splits %}
+    {
+        id: "{{ split.id }}",
+        farm_id: "{{ split.farm.id }}",
+        crop_name: "{{ split.crop.name|default:'Unknown'|escapejs }}",
+        farm_name: "{{ split.farm.land_name|escapejs }}",
+        label: "{{ split.crop.name|default:'Unknown'|escapejs }} ({{ split.farm.land_name|escapejs }})"
+    }{% if not forloop.last %},{% endif %}
+    {% endfor %}
+];
+
+function getSplitsForFarm(farmId) {
+    if (!farmId) return [];
+    return ALL_CROP_SPLITS.filter(function(s) {
+        return String(s.farm_id) === String(farmId);
+    });
+}
+
 // Filter crop splits by selected farm
 function loadSplits(farmId) {
-    const sel = document.getElementById('splitSelect');
-    sel.innerHTML = '<option value="">None</option>';
-    const allSplits = document.querySelectorAll('.split-option-template option');
-    allSplits.forEach(opt => {
-        if (!farmId || opt.getAttribute('data-farm') === farmId) {
-            sel.appendChild(opt.cloneNode(true));
-        }
+    var sel = document.getElementById('splitSelect');
+    if (!sel) return;
+    sel.innerHTML = '';
+    if (!farmId) {
+        sel.innerHTML = '<option value="">None / Select Farm First</option>';
+        return;
+    }
+    var splits = getSplitsForFarm(farmId);
+    if (splits.length === 0) {
+        sel.innerHTML = '<option value="">No active crops found for this farm</option>';
+        return;
+    }
+    sel.innerHTML = '<option value="">None / General Farm Level</option>';
+    splits.forEach(function(s) {
+        var opt = document.createElement('option');
+        opt.value = s.id;
+        opt.setAttribute('data-farm', s.farm_id);
+        opt.textContent = s.label || (s.crop_name + (s.farm_name ? ' (' + s.farm_name + ')' : ''));
+        sel.appendChild(opt);
     });
 }
 
 function loadEditSplits(farmId) {
-    const sel = document.getElementById('edit_splitSelect');
-    sel.innerHTML = '<option value="">None</option>';
-    const allSplits = document.querySelectorAll('.split-option-template option');
-    allSplits.forEach(opt => {
-        if (!farmId || opt.getAttribute('data-farm') === farmId) {
-            sel.appendChild(opt.cloneNode(true));
-        }
+    var sel = document.getElementById('edit_splitSelect');
+    if (!sel) return;
+    sel.innerHTML = '';
+    if (!farmId) {
+        sel.innerHTML = '<option value="">None / Select Farm First</option>';
+        return;
+    }
+    var splits = getSplitsForFarm(farmId);
+    if (splits.length === 0) {
+        sel.innerHTML = '<option value="">No active crops found for this farm</option>';
+        return;
+    }
+    sel.innerHTML = '<option value="">None / General Farm Level</option>';
+    splits.forEach(function(s) {
+        var opt = document.createElement('option');
+        opt.value = s.id;
+        opt.setAttribute('data-farm', s.farm_id);
+        opt.textContent = s.label || (s.crop_name + (s.farm_name ? ' (' + s.farm_name + ')' : ''));
+        sel.appendChild(opt);
     });
 }
 
@@ -2160,11 +2271,6 @@ document.addEventListener('DOMContentLoaded', function () {
               <label class="form-label">Crop</label>
               <select name="split_id" class="form-select" id="edit_splitSelect">
                 <option value="">None / Select Farm First</option>
-                {% for split in crop_splits %}
-                <option value="{{ split.id }}" data-farm="{{ split.farm.id }}">
-                  {{ split.crop.name|default:"Unknown" }} ({{ split.farm.land_name }})
-                </option>
-                {% endfor %}
               </select>
             </div>
 

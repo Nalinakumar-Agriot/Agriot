@@ -124,6 +124,14 @@
   #harvest_stock .inventory-filter-controls {
     flex-wrap: nowrap !important;
   }
+  #harvest_stock .harvest-filter-arrow {
+    flex-shrink: 0;
+    font-size: 1rem;
+    line-height: 1;
+  }
+  #harvest_stock [aria-expanded="true"] .harvest-filter-arrow {
+    transform: rotate(180deg);
+  }
   #tableWarehouse_wrapper > .bottom,
   #tableHarvest_wrapper > .bottom {
     padding: 0 1rem 1rem;
@@ -241,6 +249,9 @@
   .rental-status-pill:hover {
     filter: brightness(0.96);
   }
+  #tableVehicle .inventory-status-menu .dropdown-item:disabled {
+    opacity: 0.55;
+  }
   .filter-toolbar-btn {
     height: 38px;
     border-radius: 6px;
@@ -250,6 +261,26 @@
     color: #566a7f;
     background-color: #fff;
     transition: all 0.2s ease;
+  }
+  #quick_vendor_items_list .quick-vendor-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.875em;
+    font-weight: 500;
+    text-align: start;
+    cursor: pointer;
+  }
+  #quick_vendor_items_list .quick-vendor-name:hover {
+    text-decoration: underline;
+  }
+  #quick_vendor_items_list .quick-vendor-name:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
   }
   .filter-toolbar-btn:hover,
   .filter-toolbar-btn:focus,
@@ -326,7 +357,8 @@ $(document).ready(function () {
     });
 
     // Initialize Harvest DataTable
-    var dtHarvest = $('#tableHarvest').DataTable({
+    var $harvestTable = $('#tableHarvest');
+    var dtHarvest = $harvestTable.length ? $harvestTable.DataTable({
         destroy: true,
         pageLength: 10,
         lengthMenu: [5, 10, 25, 50],
@@ -336,21 +368,9 @@ $(document).ready(function () {
         ],
         dom: 't<"bottom d-flex align-items-center justify-content-between mt-3"ip>',
         language: {
-            emptyTable: `<div class="d-flex flex-column align-items-center justify-content-center py-5">
-                    <div class="avatar avatar-lg mb-3" style="background: rgba(16,185,129,0.1); width:64px; height:64px; border-radius:50%; display:flex; align-items:center; justify-content:center;">
-                      <i class="ri-plant-line fs-2 text-success"></i>
-                    </div>
-                    <h6 class="fw-bold text-dark mb-1">No Harvest Stock Recorded Yet</h6>
-                    <p class="text-muted small mb-3" style="max-width: 400px;">
-                      When crops reach the harvest stage in Farm Management, their yield balances will appear here ready to sell or track wastage.
-                    </p>
-                    <a href="{% url 'farmer-farms' %}" class="btn btn-sm btn-outline-success">
-                      <i class="ri-external-link-line me-1"></i> Go to Farm Management
-                    </a>
-                  </div>`,
             zeroRecords: "<div class='text-center text-muted py-4'>No matching harvest stock found.</div>"
         }
-    });
+    }) : null;
 
     // Custom Search - Harvest
     $('#searchHarvest').on('keyup', function() {
@@ -500,15 +520,16 @@ $(document).ready(function () {
     // Filter by Category - Vehicle
     $('#vhCategoryFilter').on('change', function() {
         var val = $(this).val();
-        if(val === 'all') val = '';
-        dtVehicle.column(1).search(val).draw();
+        var pattern = val === '__all_categories__' ? '' : '^' + $.fn.dataTable.util.escapeRegex(val) + '$';
+        dtVehicle.column(1).search(pattern, true, false).draw();
     });
 
     // Filter by Status - Vehicle (Column index 4)
     $('#vhStatusFilter').on('change', function() {
         var val = $(this).val();
         if(val === 'all') val = '';
-        dtVehicle.column(4).search(val).draw();
+        var pattern = val ? '^' + $.fn.dataTable.util.escapeRegex(val) + '$' : '';
+        dtVehicle.column(4).search(pattern, true, false).draw();
     });
 
     // Custom Filters logic for tableVehicle (Price and Qty)
@@ -560,16 +581,15 @@ $(document).ready(function () {
         }
         var select = document.getElementById('add_inv_category_selector');
         if (select) {
-            for (var i = 0; i < select.options.length; i++) {
-                var val = (select.options[i].value || '').toLowerCase();
-                if (val.includes('machin') || val.includes('vehicle') || val.includes('tool') || val.includes('fleet') || val.includes('equipment')) {
-                    select.selectedIndex = i;
-                    break;
-                }
-            }
+            var options = Array.from(select.options);
+            var category = options.find(option => option.value === 'Machinery')
+                || options.find(option => dbCategoryLayouts[option.value] === 'Machinery')
+                || options.find(option => dbCategoryLayouts[option.value] === 'Tools');
+            if (category) select.value = category.value;
         }
         if (typeof toggleFormFields === 'function') {
             try {
+                $(select).trigger('change.select2');
                 toggleFormFields('add');
             } catch (err) {
                 console.error('toggleFormFields error:', err);
@@ -592,16 +612,14 @@ $(document).ready(function () {
         }
         var select = document.getElementById('add_inv_category_selector');
         if (select) {
-            for (var i = 0; i < select.options.length; i++) {
-                var val = (select.options[i].value || '').toLowerCase();
-                if (val.includes('warehouse') || val === 'seeds' || val === 'fertilizer' || val === 'pesticide') {
-                    select.selectedIndex = i;
-                    break;
-                }
-            }
+            var options = Array.from(select.options);
+            var category = options.find(option => option.value === 'Warehouse')
+                || options.find(option => dbCategoryLayouts[option.value] === 'Warehouse');
+            if (category) select.value = category.value;
         }
         if (typeof toggleFormFields === 'function') {
             try {
+                $(select).trigger('change.select2');
                 toggleFormFields('add');
             } catch (err) {
                 console.error('toggleFormFields error:', err);
@@ -830,31 +848,31 @@ window.openCropGradesModal = function(splitId) {
         var sellUrl = "{% url 'farmer-add-sale' %}?farm_id=" + encodeURIComponent(data.farm_id) + "&crop=" + encodeURIComponent(data.crop_name) + "&grade=" + encodeURIComponent(gs.grade);
         html += `
         <tr class="align-middle">
-          <td class="ps-3 py-3">
+          <td class="ps-3 py-3" style="white-space: nowrap;">
             <span class="badge bg-primary-subtle text-primary border border-primary-subtle px-2.5 py-1.5 fw-bold fs-6">
               ${gs.grade}
             </span>
           </td>
-          <td class="py-3">
+          <td class="py-3" style="white-space: nowrap;">
             <span class="fw-bold fs-6 text-dark">${Number(gs.yield).toFixed(2)}</span>
             <small class="text-muted ms-1">${gs.unit}</small>
           </td>
-          <td class="py-3">
+          <td class="py-3" style="white-space: nowrap;">
             <span class="fw-semibold text-secondary">₹ ${Number(gs.price).toFixed(2)}</span>
             <small class="text-muted">/ ${gs.unit}</small>
           </td>
-          <td class="py-3">
+          <td class="py-3" style="white-space: nowrap;">
             <span class="fw-bold text-success fs-6">₹ ${Number(gs.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
           </td>
-          <td class="py-3">
+          <td class="py-3" style="white-space: nowrap;">
             <span class="badge rounded-pill bg-success-subtle text-success border border-success px-2.5 py-1 small fw-semibold">
               <i class="ri-checkbox-circle-fill me-1"></i> Ready to Sell
             </span>
           </td>
-          <td class="text-end pe-3 py-3">
-            <a href="${sellUrl}" class="btn btn-sm btn-success d-inline-flex align-items-center gap-1.5 px-3 py-1.5 rounded-3 shadow-sm fw-semibold">
+          <td class="text-end pe-3 py-3" style="white-space: nowrap; min-width: 140px;">
+            <a href="${sellUrl}" class="btn btn-sm btn-success d-inline-flex align-items-center justify-content-center text-nowrap gap-1.5 px-3 py-1.5 rounded-3 shadow-sm fw-semibold" style="white-space: nowrap;">
               <i class="ri-shopping-cart-2-line"></i>
-              <span>Sell ${gs.grade}</span>
+              <span style="white-space: nowrap;">Sell ${gs.grade}</span>
             </a>
           </td>
         </tr>`;
@@ -953,6 +971,7 @@ document.addEventListener('DOMContentLoaded', function() {
             // Reset stock preview
             var preview = document.getElementById('log_stock_preview');
             if (preview) preview.classList.add('d-none');
+            checkStockLimit();
         });
     }
 
@@ -988,6 +1007,7 @@ document.addEventListener('DOMContentLoaded', function() {
             var currentStock = parseFloat(opt.getAttribute('data-qty')) || 0;
             var enteredQty = parseFloat(document.getElementById('log_qty_input').value) || 0;
             
+            if (opt.dataset.kind === 'machinery') return;
             if (action === 'remove') {
                 if (currentStock <= 0) {
                     alert("Cannot record outflow: This item is currently out of stock.");
@@ -1022,9 +1042,25 @@ function checkStockLimit() {
     var action = actionHidden ? actionHidden.value : 'remove';
     var enteredQty = parseFloat(qtyInput.value) || 0;
     var opt = itemSelect.options[itemSelect.selectedIndex];
+    var kind = opt ? opt.dataset.kind : '';
+    var machinery = kind === 'machinery';
+    var tools = kind === 'tools';
+    var booked = machinery && ['Booked', 'Rented'].includes(opt.dataset.status);
+    var maintenance = machinery && ['Maintenance', 'Needs Repair', 'In Maintenance'].includes(opt.dataset.status);
+    qtyInput.disabled = machinery;
+    qtyInput.step = tools ? '1' : 'any';
+    qtyInput.min = tools ? '1' : '0';
+    document.getElementById('log_quantity_group').classList.toggle('d-none', machinery);
+    document.getElementById('log_tool_return_hint').classList.toggle('d-none', !tools);
+    document.getElementById('log_machinery_hint').classList.toggle('d-none', !machinery);
+    document.getElementById('log_machinery_hint').textContent = machinery ? 'Current status: ' + opt.dataset.status + '. Out marks it Booked. In marks it Available.' : '';
+    document.getElementById('log_in_btn').disabled = tools || (machinery && !booked);
+    document.getElementById('log_out_btn').disabled = booked || maintenance;
     
-    if (!opt || itemSelect.value === '') {
+    if (!opt || itemSelect.value === '' || machinery) {
         warning.classList.add('d-none');
+        qtyInput.classList.remove('is-invalid');
+        qtyInput.style.borderColor = '';
         return;
     }
     
@@ -1088,7 +1124,8 @@ function openStockLogOffcanvas(itemId, itemName) {
                 var bg = isIn ? '#f0fdf4' : (isCons ? '#fffbeb' : '#fff5f5');
                 var border = isIn ? '#86efac' : (isCons ? '#fde68a' : '#fca5a5');
                 var icon = isIn ? 'ri-arrow-down-circle-fill' : (isCons ? 'ri-plant-line' : 'ri-arrow-up-circle-fill');
-                var label = isIn ? 'IN (RESTOCK)' : (isCons ? 'CONSUMPTION' : 'OUT (USAGE)');
+                var statusOnly = log.quantity === 0 && /^(Booked|Rented|Available|Operational|Idle|In Stock) → /.test(log.notes || '');
+                var label = statusOnly ? (isIn ? 'RETURNED' : 'BOOKED') : (isIn ? (log.out_log_id ? 'IN (RETURN)' : 'IN (RESTOCK)') : (isCons ? 'CONSUMPTION' : 'OUT (USAGE)'));
                 
                 html += '<div class="rounded-3 p-3 shadow-xs" style="background:' + bg + '; border:1px solid ' + border + ';">'
                     + '<div class="d-flex align-items-start gap-3">'
@@ -1099,7 +1136,7 @@ function openStockLogOffcanvas(itemId, itemName) {
                     + '<small class="text-muted fw-medium">' + (log.log_date || '') + '</small>'
                     + '</div>'
                     + '<div class="fw-bold" style="color:' + color + '; font-size:16px;">'
-                    + (isIn ? '+' : '−') + log.quantity + ' ' + log.unit
+                    + (statusOnly ? 'Quantity unchanged' : (isIn ? '+' : '−') + log.quantity + ' ' + log.unit)
                     + '</div>'
                     + (log.qty_before !== '—' ? '<div class="small text-muted mt-1">' + log.qty_before + ' → <strong class="text-dark">' + log.qty_after + '</strong> ' + log.unit + '</div>' : '');
 
@@ -1484,7 +1521,7 @@ function openStockLogOffcanvas(itemId, itemName) {
                 </div>
                 <div>
                   <small class="text-muted text-uppercase fw-semibold d-block" style="font-size:10px; letter-spacing:.5px;">Operational</small>
-                  <div class="fw-bold fs-5 text-success mb-0">{{ operational_count }} Units</div>
+                  <div class="fw-bold fs-5 text-success mb-0"><span id="inventoryOperationalCount">{{ operational_count }}</span> Units</div>
                   <small class="text-muted" style="font-size:11px;">running active</small>
                 </div>
               </div>
@@ -1500,7 +1537,7 @@ function openStockLogOffcanvas(itemId, itemName) {
                 </div>
                 <div>
                   <small class="text-muted text-uppercase fw-semibold d-block" style="font-size:10px; letter-spacing:.5px;">In Maintenance</small>
-                  <div class="fw-bold fs-5 text-warning mb-0">{{ maintenance_count }} Units</div>
+                  <div class="fw-bold fs-5 text-warning mb-0"><span id="inventoryMaintenanceCount">{{ maintenance_count }}</span> Units</div>
                   <small class="text-muted" style="font-size:11px;">under service</small>
                 </div>
               </div>
@@ -1554,10 +1591,11 @@ function openStockLogOffcanvas(itemId, itemName) {
               </select>
 
               <!-- Category Filter -->
-              <select id="vhCategoryFilter" class="form-select w-auto">
-                <option value="all">All Categories</option>
-                <option value="Vehicles & Fleet">Vehicles & Fleet</option>
-                <option value="Tool & Implements">Tool & Implements</option>
+              <select id="vhCategoryFilter" class="form-select w-auto" aria-label="Filter equipment by category">
+                <option value="__all_categories__">All Categories</option>
+                {% for category in vehicle_categories %}
+                <option value="{{ category }}">{{ category }}</option>
+                {% endfor %}
               </select>
 
               <!-- Qty Filter -->
@@ -1581,7 +1619,12 @@ function openStockLogOffcanvas(itemId, itemName) {
               <select id="vhStatusFilter" class="form-select w-auto">
                 <option value="all">All Statuses</option>
                 <option value="Operational">Operational</option>
+                <option value="Available">Available</option>
+                <option value="Booked">Booked</option>
+                <option value="Rented">Rented</option>
                 <option value="Maintenance">Maintenance</option>
+                <option value="Needs Repair">Needs Repair</option>
+                <option value="In Maintenance">In Maintenance</option>
                 <option value="Idle">Idle</option>
               </select>
             </div>
@@ -1660,7 +1703,7 @@ function openStockLogOffcanvas(itemId, itemName) {
                   </td>
 
                   <!-- Column 5: Operational Status -->
-                  <td class="align-middle">
+                  <td class="align-middle" data-search="{{ item.status|default:'Available' }}">
                     <div class="dropdown">
                       <button class="btn btn-xs rounded-pill px-3 py-1.5 d-inline-flex align-items-center justify-content-between gap-2 shadow-none border fw-semibold rental-status-pill"
                               type="button" data-bs-toggle="dropdown" aria-expanded="false"
@@ -1668,21 +1711,22 @@ function openStockLogOffcanvas(itemId, itemName) {
                               style="font-size: 11.5px; min-width: 125px;
                               {% if item.status == 'Available' or item.status == 'Operational' %}background:#ecfdf5; color:#059669; border-color:#a7f3d0;
                               {% elif item.status == 'Booked' or item.status == 'Rented' %}background:#fffbeb; color:#d97706; border-color:#fde68a;
-                              {% elif item.status == 'Maintenance' or item.status == 'Needs Repair' or item.status == 'Low Stock' %}background:#fef2f2; color:#dc2626; border-color:#fecaca;
+                              {% elif item.status == 'Maintenance' or item.status == 'Needs Repair' or item.status == 'In Maintenance' or item.status == 'Low Stock' %}background:#fef2f2; color:#dc2626; border-color:#fecaca;
                               {% else %}background:#f8fafc; color:#475569; border-color:#e2e8f0;{% endif %}">
                         <span class="d-inline-flex align-items-center gap-1.5" id="rental_status_text_{{ item.id }}">
                           <span class="status-dot rounded-circle" style="width: 7px; height: 7px; display: inline-block;
                             {% if item.status == 'Available' or item.status == 'Operational' %}background:#059669;
                             {% elif item.status == 'Booked' or item.status == 'Rented' %}background:#d97706;
-                            {% elif item.status == 'Maintenance' or item.status == 'Needs Repair' or item.status == 'Low Stock' %}background:#dc2626;
+                            {% elif item.status == 'Maintenance' or item.status == 'Needs Repair' or item.status == 'In Maintenance' or item.status == 'Low Stock' %}background:#dc2626;
                             {% else %}background:#475569;{% endif %}"></span>
                           {{ item.status|default:"Available" }}
                         </span>
                         <i class="ri-arrow-down-s-line fs-6 text-muted"></i>
                       </button>
-                      <ul class="dropdown-menu shadow border-0 py-1.5 rounded-3" style="min-width: 145px; font-size: 12px; z-index: 1050;">
+                      <ul class="dropdown-menu inventory-status-menu shadow border-0 py-1.5 rounded-3" style="min-width: 145px; font-size: 12px; z-index: 1050;">
                         <li>
                           <button class="dropdown-item py-1.5 px-3 d-flex align-items-center gap-2" type="button"
+                                  data-next-status="Available" {% if 'Available' not in item.status_options %}disabled{% endif %}
                                   onclick="updateFarmerRentalStatus({{ item.id }}, 'Available')">
                             <span class="rounded-circle bg-success" style="width: 7px; height: 7px;"></span>
                             <span class="fw-medium text-success">Available</span>
@@ -1690,6 +1734,7 @@ function openStockLogOffcanvas(itemId, itemName) {
                         </li>
                         <li>
                           <button class="dropdown-item py-1.5 px-3 d-flex align-items-center gap-2" type="button"
+                                  data-next-status="Booked" {% if 'Booked' not in item.status_options %}disabled{% endif %}
                                   onclick="updateFarmerRentalStatus({{ item.id }}, 'Booked')">
                             <span class="rounded-circle bg-warning" style="width: 7px; height: 7px;"></span>
                             <span class="fw-medium text-warning">Booked</span>
@@ -1697,10 +1742,14 @@ function openStockLogOffcanvas(itemId, itemName) {
                         </li>
                         <li>
                           <button class="dropdown-item py-1.5 px-3 d-flex align-items-center gap-2" type="button"
+                                  data-next-status="Maintenance" {% if 'Maintenance' not in item.status_options %}disabled{% endif %}
                                   onclick="updateFarmerRentalStatus({{ item.id }}, 'Maintenance')">
                             <span class="rounded-circle bg-danger" style="width: 7px; height: 7px;"></span>
                             <span class="fw-medium text-danger">Maintenance</span>
                           </button>
+                        </li>
+                        <li class="dropdown-item-text small text-muted text-wrap status-maintenance-hint {% if 'Booked' in item.status_options or item.status != 'Maintenance' and item.status != 'Needs Repair' and item.status != 'In Maintenance' %}d-none{% endif %}">
+                          Set to Available after service to enable booking.
                         </li>
                       </ul>
                     </div>
@@ -1835,7 +1884,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="card border-0 shadow-sm rounded-4 h-100 card-stats">
               <div class="card-body d-flex align-items-center gap-3 p-3">
                 <div class="avatar avatar-md flex-shrink-0" style="background:rgba(25,135,84,0.10); border-radius:12px; width:52px; height:52px; display:flex; align-items:center; justify-content:center;">
-                  <i class="ri-money-rupee-circle-line fs-3" style="color:#198754;"></i>
+                  <span class="fs-3 fw-semibold text-success" aria-hidden="true">₹</span>
                 </div>
                 <div>
                   <small class="text-muted text-uppercase fw-semibold d-block" style="font-size:10px; letter-spacing:.5px;">Est. Harvest Value</small>
@@ -1890,8 +1939,9 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="inventory-filter-controls d-flex align-items-center justify-content-end gap-2 ms-auto flex-wrap">
               <!-- Farm Filter -->
               <div class="dropdown">
-                <button class="btn filter-toolbar-btn dropdown-toggle d-flex align-items-center gap-1.5 px-3" type="button" data-bs-toggle="dropdown" id="hvFarmFilterBtn">
+                <button class="btn filter-toolbar-btn d-flex align-items-center px-3" type="button" data-bs-toggle="dropdown" aria-expanded="false" id="hvFarmFilterBtn">
                   <span id="hvFarmFilterBtnText">All Farms</span>
+                  <i class="ri-arrow-down-s-line harvest-filter-arrow" aria-hidden="true"></i>
                 </button>
                 <ul class="dropdown-menu dropdown-menu-end shadow-sm border py-1" style="max-height: 280px; overflow-y: auto; border-radius: 8px;">
                   <li><a class="dropdown-item active" href="javascript:void(0);" onclick="applyHvFarmFilter('all', 'All Farms', this)">All Farms</a></li>
@@ -1903,8 +1953,9 @@ function openStockLogOffcanvas(itemId, itemName) {
 
               <!-- Status Filter -->
               <div class="dropdown">
-                <button class="btn filter-toolbar-btn dropdown-toggle d-flex align-items-center gap-1.5 px-3" type="button" data-bs-toggle="dropdown" id="hvStatusFilterBtn">
+                <button class="btn filter-toolbar-btn d-flex align-items-center px-3" type="button" data-bs-toggle="dropdown" aria-expanded="false" id="hvStatusFilterBtn">
                   <span id="hvStatusFilterBtnText">All Statuses</span>
+                  <i class="ri-arrow-down-s-line harvest-filter-arrow" aria-hidden="true"></i>
                 </button>
                 <ul class="dropdown-menu dropdown-menu-end shadow-sm border py-1" style="max-height: 280px; overflow-y: auto; border-radius: 8px;">
                   <li><a class="dropdown-item active" href="javascript:void(0);" onclick="applyHvStatusFilter('all', 'All Statuses', this)">All Statuses</a></li>
@@ -1917,6 +1968,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             </div>
           </div>
 
+          {% if harvest_stocks %}
           <div class="table-responsive text-nowrap p-0" style="min-height: 180px;">
             <table class="table table-hover align-middle mb-0" id="tableHarvest">
               <thead class="table-light">
@@ -2090,13 +2142,27 @@ function openStockLogOffcanvas(itemId, itemName) {
               </tbody>
             </table>
           </div>
+          {% else %}
+          <div class="d-flex flex-column align-items-center text-center px-3 py-5" id="harvestEmptyState">
+            <div class="avatar avatar-lg mb-3 rounded-circle bg-success-subtle d-flex align-items-center justify-content-center">
+              <i class="ri-plant-line fs-2 text-success" aria-hidden="true"></i>
+            </div>
+            <h6 class="fw-bold text-dark mb-1">No Harvest Stock Recorded Yet</h6>
+            <p class="text-muted small mb-3" style="max-width: 30rem;">
+              Harvested crops will appear here when you record their yield in Farm Management.
+            </p>
+            <a href="{% url 'farmer-farms' %}" class="btn btn-sm btn-outline-success">
+              <i class="ri-external-link-line me-1" aria-hidden="true"></i> Go to Farm Management
+            </a>
+          </div>
+          {% endif %}
         </div>
     </div>
 </div>
 
 <!-- Crop Grades View Modal -->
 <div class="modal fade" id="crop_grades_view_modal" tabindex="-1" aria-hidden="true" style="z-index: 10600 !important;">
-  <div class="modal-dialog modal-dialog-centered modal-lg">
+  <div class="modal-dialog modal-dialog-centered modal-lg" style="max-width: 880px; width: 95%;">
     <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
       <!-- Modal Header -->
       <div class="modal-header border-bottom py-3 px-4 bg-light bg-opacity-50">
@@ -2144,12 +2210,12 @@ function openStockLogOffcanvas(itemId, itemName) {
           <table class="table align-middle table-hover mb-0">
             <thead class="table-light">
               <tr>
-                <th class="ps-3 text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px;">Quality Grade</th>
-                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px;">Available Stock</th>
-                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px;">Rate / Unit</th>
-                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px;">Total Valuation</th>
-                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px;">Status</th>
-                <th class="text-end pe-3 text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px;">Action</th>
+                <th class="ps-3 text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px; white-space: nowrap;">Quality Grade</th>
+                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px; white-space: nowrap;">Available Stock</th>
+                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px; white-space: nowrap;">Rate / Unit</th>
+                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px; white-space: nowrap;">Total Valuation</th>
+                <th class="text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px; white-space: nowrap;">Status</th>
+                <th class="text-end pe-3 text-uppercase text-secondary" style="font-size: 11px; font-weight: 600; letter-spacing: 0.5px; white-space: nowrap; min-width: 140px;">Action</th>
               </tr>
             </thead>
             <tbody id="grade_modal_table_body">
@@ -2222,7 +2288,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="col-md-6 add-warehouse-only">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label class="form-label fw-semibold mb-0">Unit</label>
-                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal()">+ Quick Add</a>
+                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal('add_unit_select')">+ Quick Add</a>
               </div>
               <select name="unit" id="add_unit_select" class="form-select">
                 <option value="Units">Units</option>
@@ -2383,7 +2449,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="col-md-6" id="add_vendor_select_group">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label class="form-label fw-semibold mb-0">Select Vendor</label>
-                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickVendorModal()">+ Quick Add</a>
+                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickVendorModal('add')">+ Quick Add</a>
               </div>
               <select name="vendor_id" id="add_vendor_select" class="form-select">
                 <option value="" selected>-- Select Vendor (Optional) --</option>
@@ -2427,7 +2493,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="col-md-6 add-rental-fields-add d-none">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label class="form-label fw-semibold mb-0">Rental Unit</label>
-                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal()">+ Quick Add</a>
+                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal('add_rental_unit')">+ Quick Add</a>
               </div>
               <select name="rental_unit" id="add_rental_unit" class="form-select">
                 <option value="Per Day" selected>Per Day</option>
@@ -2436,7 +2502,7 @@ function openStockLogOffcanvas(itemId, itemName) {
                 <option value="Per Trip">Per Trip</option>
                 <option value="Per Month">Per Month</option>
                 {% for u in units %}
-                <option value="{{ u.name }}">{{ u.name }}</option>
+                <option value="{{ u.name }}" data-master-unit="true">{{ u.name }}</option>
                 {% endfor %}
               </select>
             </div>
@@ -2556,7 +2622,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="col-md-6 edit-warehouse-only">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label class="form-label fw-semibold mb-0">Unit</label>
-                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal()">+ Quick Add</a>
+                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal('edit_unit_select')">+ Quick Add</a>
               </div>
               <select name="unit" id="edit_unit_select" class="form-select">
                 <option value="Units">Units</option>
@@ -2729,7 +2795,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="col-md-6" id="edit_vendor_select_group">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label class="form-label fw-semibold mb-0">Select Vendor</label>
-                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickVendorModal()">+ Quick Add</a>
+                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickVendorModal('edit')">+ Quick Add</a>
               </div>
               <select name="vendor_id" id="edit_vendor_select" class="form-select">
                 <option value="">-- No Vendor / Unassigned --</option>
@@ -2755,7 +2821,7 @@ function openStockLogOffcanvas(itemId, itemName) {
             <div class="col-md-6 add-rental-fields-edit d-none">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label class="form-label fw-semibold mb-0">Rental Unit</label>
-                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal()">+ Quick Add</a>
+                <a href="javascript:void(0)" class="fw-semibold small text-decoration-none" style="color: #f69c55 !important;" onclick="window.openQuickUnitModal('edit_rental_unit')">+ Quick Add</a>
               </div>
               <select name="rental_unit" id="edit_rental_unit" class="form-select">
                 <option value="Per Day" selected>Per Day</option>
@@ -2764,7 +2830,7 @@ function openStockLogOffcanvas(itemId, itemName) {
                 <option value="Per Trip">Per Trip</option>
                 <option value="Per Month">Per Month</option>
                 {% for u in units %}
-                <option value="{{ u.name }}">{{ u.name }}</option>
+                <option value="{{ u.name }}" data-master-unit="true">{{ u.name }}</option>
                 {% endfor %}
               </select>
             </div>
@@ -2849,7 +2915,7 @@ function openStockLogOffcanvas(itemId, itemName) {
               <select name="item_id" class="form-select" required id="log_item_select">
                 <option value="">-- Select Item --</option>
                 {% for item in all_inventory_items %}
-                <option value="{{ item.id }}" data-unit="{{ item.unit }}" data-qty="{{ item.quantity }}">
+                <option value="{{ item.id }}" data-unit="{{ item.unit }}" data-qty="{{ item.quantity }}" data-kind="{{ item.movement_kind }}" data-status="{{ item.status }}">
                   {{ item.item_name }} &nbsp;({{ item.quantity }} {{ item.unit }})
                 </option>
                 {% empty %}
@@ -2863,10 +2929,10 @@ function openStockLogOffcanvas(itemId, itemName) {
             </div>
 
             <!-- Qty -->
-            <div class="col-md-6">
+            <div class="col-md-6" id="log_quantity_group">
               <label class="form-label fw-semibold">Qty <span class="text-danger">*</span></label>
               <div class="input-group">
-                <input type="number" min="0" name="quantity" id="log_qty_input" class="form-control" min="0.01" step="any" placeholder="e.g. 5" required
+                <input type="number" min="0" name="quantity" id="log_qty_input" class="form-control" step="any" placeholder="e.g. 5" required
                   oninput="checkStockLimit()">
                 <span class="input-group-text text-muted" id="log_unit_display">Units</span>
               </div>
@@ -2892,6 +2958,8 @@ function openStockLogOffcanvas(itemId, itemName) {
 
             <!-- Out / In buttons -->
             <div class="col-12">
+              <p id="log_tool_return_hint" class="small text-muted d-none">To return tools, select their original checkout on the <a href="{% url 'inventory_out_logs' %}">Out / In page</a>.</p>
+              <p id="log_machinery_hint" class="small text-muted d-none"></p>
               <label class="form-label fw-semibold d-block mb-2">Action</label>
               <div class="d-flex gap-2">
                 <button type="submit" id="log_out_btn" onclick="setLogAction('remove')"
@@ -2943,12 +3011,12 @@ function openStockLogOffcanvas(itemId, itemName) {
           <i class="ri-add-line me-1"></i> Save Unit
         </button>
 
-        <div class="border-top pt-2.5">
-          <div class="d-flex align-items-center justify-content-between mb-1.5">
+        <div class="border-top pt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
             <span class="fw-bold text-muted text-uppercase" style="font-size: 11px; letter-spacing: 0.5px;">Existing Units</span>
-            <span class="badge bg-light text-secondary border count-badge" id="quick_unit_count_badge">Loading...</span>
+            <span class="badge rounded-pill bg-light text-secondary border flex-shrink-0" id="quick_unit_count_badge" aria-live="polite">Loading...</span>
           </div>
-          <div class="quick-master-items-list overflow-auto rounded-2 p-1.5 border bg-light" id="quick_unit_items_list" style="max-height: 160px; min-height: 50px;"></div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-2 border bg-light" id="quick_unit_items_list" style="max-height: 160px; min-height: 50px;"></div>
         </div>
       </div>
       <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end">
@@ -2975,12 +3043,12 @@ function openStockLogOffcanvas(itemId, itemName) {
           <i class="ri-add-line me-1"></i> Save Location
         </button>
 
-        <div class="border-top pt-2.5">
-          <div class="d-flex align-items-center justify-content-between mb-1.5">
+        <div class="border-top pt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
             <span class="fw-bold text-muted text-uppercase" style="font-size: 11px; letter-spacing: 0.5px;">Existing Locations</span>
-            <span class="badge bg-light text-secondary border count-badge" id="quick_location_count_badge">Loading...</span>
+            <span class="badge rounded-pill bg-light text-secondary border flex-shrink-0" id="quick_location_count_badge" aria-live="polite">Loading...</span>
           </div>
-          <div class="quick-master-items-list overflow-auto rounded-2 p-1.5 border bg-light" id="quick_location_items_list" style="max-height: 160px; min-height: 50px;"></div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-2 border bg-light" id="quick_location_items_list" style="max-height: 160px; min-height: 50px;"></div>
         </div>
       </div>
       <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end">
@@ -2988,6 +3056,7 @@ function openStockLogOffcanvas(itemId, itemName) {
       </div>
     </div>
   </div>
+</div>
 <!-- Rental Configuration Modal -->
 <div class="modal fade" id="rental_config_modal" tabindex="-1" style="z-index: 10960 !important;" data-bs-backdrop="static">
   <div class="modal-dialog modal-dialog-centered" style="max-width: 440px;">
@@ -3025,8 +3094,8 @@ function openStockLogOffcanvas(itemId, itemName) {
         </div>
 
         <div class="mb-3">
-          <label class="form-label small fw-semibold text-dark">Rental Billing Basis / Frequency <span class="text-danger">*</span></label>
-          <select id="rental_modal_unit" class="form-select form-select-sm py-2">
+          <label for="rental_modal_unit" class="form-label small fw-semibold text-dark">Rental Billing Basis / Frequency <span class="text-danger">*</span></label>
+          <select id="rental_modal_unit" class="form-select form-select-sm py-2" data-no-select2="true" required>
             <option value="Per Day" selected>Per Day (Daily)</option>
             <option value="Per Hour">Per Hour (Hourly)</option>
             <option value="Per Week">Per Week (Weekly)</option>
@@ -3086,12 +3155,12 @@ function openStockLogOffcanvas(itemId, itemName) {
           <i class="ri-add-line me-1"></i> Save Category
         </button>
 
-        <div class="border-top pt-2.5">
-          <div class="d-flex align-items-center justify-content-between mb-1.5">
+        <div class="border-top pt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
             <span class="fw-bold text-muted text-uppercase" style="font-size: 11px; letter-spacing: 0.5px;">Existing Categories</span>
-            <span class="badge bg-light text-secondary border count-badge" id="quick_category_count_badge">Loading...</span>
+            <span class="badge rounded-pill bg-light text-secondary border flex-shrink-0" id="quick_category_count_badge" aria-live="polite">Loading...</span>
           </div>
-          <div class="quick-master-items-list overflow-auto rounded-2 p-1.5 border bg-light" id="quick_category_items_list" style="max-height: 160px; min-height: 50px;"></div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-2 border bg-light" id="quick_category_items_list" style="max-height: 160px; min-height: 50px;"></div>
         </div>
       </div>
       <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end">
@@ -3118,12 +3187,12 @@ function openStockLogOffcanvas(itemId, itemName) {
           <i class="ri-add-line me-1"></i> Save Type
         </button>
 
-        <div class="border-top pt-2.5">
-          <div class="d-flex align-items-center justify-content-between mb-1.5">
+        <div class="border-top pt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
             <span class="fw-bold text-muted text-uppercase" style="font-size: 11px; letter-spacing: 0.5px;">Existing Types</span>
-            <span class="badge bg-light text-secondary border count-badge" id="quick_inventory_type_count_badge">Loading...</span>
+            <span class="badge rounded-pill bg-light text-secondary border flex-shrink-0" id="quick_inventory_type_count_badge" aria-live="polite">Loading...</span>
           </div>
-          <div class="quick-master-items-list overflow-auto rounded-2 p-1.5 border bg-light" id="quick_inventory_type_items_list" style="max-height: 160px; min-height: 50px;"></div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-2 border bg-light" id="quick_inventory_type_items_list" style="max-height: 160px; min-height: 50px;"></div>
         </div>
       </div>
       <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end">
@@ -3154,9 +3223,16 @@ function openStockLogOffcanvas(itemId, itemName) {
           <label class="form-label small fw-medium">Contact Mobile</label>
           <input type="tel" maxlength="13" id="quick_vendor_mobile" class="form-control form-control-sm" placeholder="+91 9876543210" oninput="this.value = this.value.replace(/[^0-9+]/g, '').slice(0, 13);">
         </div>
-        <button type="button" class="btn btn-primary btn-sm w-100 fw-semibold" onclick="window.submitQuickVendor()">
+        <button type="button" class="btn btn-primary btn-sm w-100 fw-semibold mb-3" onclick="window.submitQuickVendor()">
           <i class="ri-check-line me-1"></i> Save Vendor
         </button>
+        <div class="border-top pt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+            <span class="fw-bold text-muted text-uppercase" style="font-size: 11px; letter-spacing: 0.5px;">Existing Vendors</span>
+            <span class="badge rounded-pill bg-light text-secondary border flex-shrink-0" id="quick_vendor_count_badge" aria-live="polite"></span>
+          </div>
+          <div class="quick-master-items-list d-flex flex-column gap-1 overflow-auto rounded-2 p-2 border bg-light" id="quick_vendor_items_list" style="max-height: 160px; min-height: 50px;"></div>
+        </div>
       </div>
       <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end">
         <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
@@ -3543,7 +3619,40 @@ window.toggleExpenseNotice = function(prefix) {
     }
 };
 
-window.openQuickVendorModal = function() {
+function renderQuickVendorList(modalEl) {
+    var select = document.getElementById(modalEl.dataset.vendorSelectId);
+    var vendors = Array.from(select.options).filter(option => option.value);
+    var list = document.getElementById('quick_vendor_items_list');
+    document.getElementById('quick_vendor_count_badge').textContent = vendors.length + (vendors.length === 1 ? ' vendor' : ' vendors');
+    list.textContent = vendors.length ? '' : 'No existing vendors';
+    vendors.forEach(function(option) {
+        var row = document.createElement('div');
+        row.className = 'd-flex align-items-center justify-content-between gap-2 py-1 px-2 bg-white rounded border flex-shrink-0';
+        var name = option.textContent.trim();
+        var selectButton = document.createElement('button');
+        selectButton.type = 'button';
+        selectButton.className = 'quick-vendor-name text-dark text-truncate';
+        selectButton.title = name;
+        selectButton.textContent = name;
+        selectButton.addEventListener('click', function() {
+            $(select).val(option.value).trigger('change');
+            bootstrap.Modal.getInstance(modalEl).hide();
+        });
+        var deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'btn btn-sm btn-outline-danger px-2 py-1 flex-shrink-0';
+        deleteButton.title = 'Delete ' + name;
+        deleteButton.setAttribute('aria-label', deleteButton.title);
+        deleteButton.innerHTML = '<i class="ri-delete-bin-line" aria-hidden="true"></i>';
+        deleteButton.addEventListener('click', function() {
+            window.deleteQuickMasterItem('vendor', option.value, name, list.id, 'quick_vendor_count_badge', ['#add_vendor_select', '#edit_vendor_select']);
+        });
+        row.append(selectButton, deleteButton);
+        list.appendChild(row);
+    });
+}
+
+window.openQuickVendorModal = function(prefix) {
     var nameEl = document.getElementById('quick_vendor_name');
     var busEl = document.getElementById('quick_vendor_business');
     var mobEl = document.getElementById('quick_vendor_mobile');
@@ -3552,6 +3661,8 @@ window.openQuickVendorModal = function() {
     if (mobEl) mobEl.value = '';
     var modalEl = document.getElementById('quick_add_vendor_modal');
     if (modalEl) {
+        modalEl.dataset.vendorSelectId = prefix + '_vendor_select';
+        renderQuickVendorList(modalEl);
         if (modalEl.parentNode !== document.body) {
             document.body.appendChild(modalEl);
         }
@@ -3604,17 +3715,12 @@ window.submitQuickVendor = function() {
                         opt.textContent = label;
                         sel.appendChild(opt);
                     }
-                    sel.value = data.id;
                 }
-            });
-
-            // Ensure newly added vendor is selected
-            ['add', 'edit'].forEach(function(p) {
-                $('#' + p + '_vendor_select').val(data.id);
             });
 
             var modalEl = document.getElementById('quick_add_vendor_modal');
             if (modalEl) {
+                $('#' + modalEl.dataset.vendorSelectId).val(data.id).trigger('change');
                 var bsModal = bootstrap.Modal.getInstance(modalEl);
                 if (bsModal) bsModal.hide();
             }
@@ -3843,14 +3949,6 @@ window.submitQuickCategory = function() {
     
     var choice = $('input[name="category_layout_choice"]:checked').val() || 'Warehouse';
     
-    // Save to localStorage as a client-side fallback
-    var layouts = JSON.parse(localStorage.getItem('category_layouts') || '{}');
-    layouts[name] = choice;
-    localStorage.setItem('category_layouts', JSON.stringify(layouts));
-
-    // Register in dbCategoryLayouts immediately
-    dbCategoryLayouts[name] = choice;
-
     var formData = new FormData();
     formData.append('name', name);
     formData.append('layout_type', choice);
@@ -3866,20 +3964,19 @@ window.submitQuickCategory = function() {
     .then(r => r.json())
     .then(data => {
         if (data.success) {
-            var optionHtml = `<option value="${data.name}">${data.name}</option>`;
-            if ($('#add_inv_category_selector option[value="' + data.name + '"]').length === 0) {
-                $('#add_inv_category_selector').append(optionHtml);
-                $('#edit_inv_category_selector').append(optionHtml);
-            }
-            $('#add_inv_category_selector').val(data.name);
-            $('#edit_inv_category_selector').val(data.name);
+            var categoryValue = data.name === 'Warehouse Stock' ? 'Warehouse' : data.name;
+            dbCategoryLayouts[categoryValue] = data.layout_type;
+            ['add', 'edit'].forEach(function(prefix) {
+                var select = document.getElementById(prefix + '_inv_category_selector');
+                if (!Array.from(select.options).some(function(option) { return option.value === categoryValue; })) {
+                    select.add(new Option(data.name, categoryValue));
+                }
+                $(select).val(categoryValue).trigger('change');
+            });
 
             document.getElementById('quick_category_name').value = '';
             loadQuickMasterItemsList('inventory_category', 'quick_category_items_list', 'quick_category_count_badge', ['#add_inv_category_selector', '#edit_inv_category_selector']);
             
-            toggleFormFields('add');
-            toggleFormFields('edit');
-
             if (typeof Toastify !== 'undefined') {
                 Toastify({
                     text: "Category '" + data.name + "' saved!",
@@ -3901,6 +3998,7 @@ window.loadQuickMasterItemsList = function(itemType, containerId, countBadgeId, 
     var badge = countBadgeId ? document.getElementById(countBadgeId) : null;
     if (!container) return;
 
+    if (badge) badge.textContent = 'Loading…';
     container.innerHTML = '<div class="text-center text-muted small py-2"><span class="spinner-border spinner-border-sm me-1"></span> Loading...</div>';
 
     fetch("/farmer/quick_list_master_items/?item_type=" + encodeURIComponent(itemType))
@@ -3912,30 +4010,44 @@ window.loadQuickMasterItemsList = function(itemType, containerId, countBadgeId, 
                     container.innerHTML = '<div class="text-center text-muted small py-2 fst-italic">No existing options added yet</div>';
                     return;
                 }
-                var html = '<div class="d-flex flex-column gap-1">';
+                var rows = document.createElement('div');
+                rows.className = 'd-flex flex-column gap-1';
                 data.items.forEach(function(item) {
-                    var safeName = (item.name || '').replace(/"/g, '&quot;');
                     if (itemType === 'inventory_category' && item.layout_type) {
                         dbCategoryLayouts[item.name] = item.layout_type;
                     }
-                    var subtitleHtml = item.subtitle ? '<span class="text-muted ms-1 small" style="font-size: 11px;">(' + (item.subtitle || '').replace(/"/g, '&quot;') + ')</span>' : '';
-                    html += '<div class="d-flex align-items-center justify-content-between p-1.5 px-2 bg-white rounded border shadow-xs" id="master_item_' + itemType + '_' + item.id + '" style="font-size: 12px;">' +
-                        '<div class="text-truncate me-2">' +
-                            '<span class="text-dark fw-medium" title="' + safeName + '">' + safeName + '</span>' +
-                            subtitleHtml +
-                        '</div>' +
-                        '<button type="button" class="btn btn-sm btn-outline-danger p-0 px-1 rounded d-inline-flex align-items-center justify-content-center flex-shrink-0" style="height: 22px; min-width: 22px;" title="Delete this option" onclick="deleteQuickMasterItem(\'' + itemType + '\', ' + item.id + ', \'' + safeName + '\', \'' + containerId + '\', \'' + (countBadgeId || '') + '\', ' + JSON.stringify(selectSelectors || []).replace(/"/g, '&quot;') + ')">' +
-                            '<i class="ri-delete-bin-line" style="font-size: 11px;"></i>' +
-                        '</button>' +
-                    '</div>';
+                    var row = document.createElement('div');
+                    row.className = 'd-flex align-items-center justify-content-between gap-2 py-1 px-2 bg-white rounded border small';
+                    var label = document.createElement('div');
+                    label.className = 'text-truncate fw-medium';
+                    label.title = item.name;
+                    label.textContent = item.name;
+                    if (item.subtitle) {
+                        var subtitle = document.createElement('span');
+                        subtitle.className = 'text-muted small ms-1';
+                        subtitle.textContent = '(' + item.subtitle + ')';
+                        label.appendChild(subtitle);
+                    }
+                    var button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'btn btn-sm btn-outline-danger px-2 py-1 flex-shrink-0';
+                    button.title = 'Delete ' + item.name;
+                    button.setAttribute('aria-label', button.title);
+                    button.innerHTML = '<i class="ri-delete-bin-line" aria-hidden="true"></i>';
+                    button.addEventListener('click', function() {
+                        window.deleteQuickMasterItem(itemType, item.id, item.name, containerId, countBadgeId, selectSelectors);
+                    });
+                    row.append(label, button);
+                    rows.appendChild(row);
                 });
-                html += '</div>';
-                container.innerHTML = html;
+                container.replaceChildren(rows);
             } else {
-                container.innerHTML = '<div class="text-center text-danger small py-1">' + (data.error || 'Failed to load') + '</div>';
+                if (badge) badge.textContent = 'Unavailable';
+                container.textContent = data.error || 'Failed to load';
             }
         })
         .catch(err => {
+            if (badge) badge.textContent = 'Unavailable';
             container.innerHTML = '<div class="text-center text-muted small py-1">Error loading items</div>';
         });
 };
@@ -3944,7 +4056,7 @@ window.confirmQuickDelete = function(itemName, callback) {
     if (typeof Swal !== 'undefined') {
         Swal.fire({
             title: '<span style="font-size: 19px; font-weight: 700; color: #1e293b;">Confirm Delete</span>',
-            html: '<div class="text-muted fs-6 mb-1">Are you sure you want to delete <strong class="text-danger">"' + (itemName || '').replace(/</g, '&lt;') + '"</strong>?</div><div class="text-muted small" style="font-size: 12px;">This option will be removed from your master options list.</div>',
+            text: 'Delete "' + itemName + '" from your options list?',
             icon: 'warning',
             iconColor: '#f59e0b',
             showCancelButton: true,
@@ -3966,6 +4078,8 @@ window.confirmQuickDelete = function(itemName, callback) {
                 callback();
             }
         });
+    } else if (window.confirm('Delete "' + itemName + '"?')) {
+        callback();
     }
 };
 
@@ -3975,7 +4089,7 @@ window.deleteQuickMasterItem = function(itemType, itemId, itemName, containerId,
         formData.append('item_type', itemType);
         formData.append('item_id', itemId);
 
-        fetch("/farmer/quick_delete_master_item/", {
+        fetch("{% url 'quick_delete_master_item' %}", {
             method: 'POST',
             body: formData,
             headers: {
@@ -3986,17 +4100,19 @@ window.deleteQuickMasterItem = function(itemType, itemId, itemName, containerId,
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                var itemEl = document.getElementById('master_item_' + itemType + '_' + itemId);
-                if (itemEl) itemEl.remove();
-
                 if (Array.isArray(selectSelectors)) {
                     selectSelectors.forEach(function(selQuery) {
                         document.querySelectorAll(selQuery).forEach(function(sel) {
                             Array.from(sel.options).forEach(function(opt) {
-                                if (opt.value == itemId || (opt.text && opt.text.trim().toLowerCase() === (itemName || '').trim().toLowerCase())) {
+                                var matches = itemType === 'vendor'
+                                    ? opt.value === String(itemId)
+                                    : opt.text.trim().toLowerCase() === itemName.trim().toLowerCase();
+                                if (sel.name === 'rental_unit' && !opt.dataset.masterUnit) return;
+                                if (matches) {
                                     opt.remove();
                                 }
                             });
+                            if (window.jQuery && ($(sel).hasClass('select2-hidden-accessible') || $(sel).data('select2'))) $(sel).trigger('change');
                         });
                     });
                 }
@@ -4009,14 +4125,20 @@ window.deleteQuickMasterItem = function(itemType, itemId, itemName, containerId,
                     }).showToast();
                 }
 
-                window.loadQuickMasterItemsList(itemType, containerId, countBadgeId, selectSelectors);
+                if (itemType === 'vendor') {
+                    renderQuickVendorList(document.getElementById('quick_add_vendor_modal'));
+                } else {
+                    window.loadQuickMasterItemsList(itemType, containerId, countBadgeId, selectSelectors);
+                }
             } else {
-                if (typeof Swal !== 'undefined') {
+                if (typeof window.showQuickDeleteError === 'function') {
+                    window.showQuickDeleteError(data.error || 'Failed to delete option');
+                } else if (typeof Swal !== 'undefined') {
                     Swal.fire({
-                        icon: 'error',
-                        title: 'Error',
+                        icon: 'warning',
+                        title: 'Cannot Delete',
                         text: data.error || 'Failed to delete option',
-                        customClass: { popup: 'rounded-4' }
+                        customClass: { popup: 'rounded-4 compact-swal-modal' }
                     });
                 } else {
                     alert(data.error || 'Failed to delete option');
@@ -4029,15 +4151,17 @@ window.deleteQuickMasterItem = function(itemType, itemId, itemName, containerId,
     });
 };
 
-window.openQuickUnitModal = function() {
+window.openQuickUnitModal = function(selectId) {
     document.getElementById('quick_unit_name').value = '';
+    document.getElementById('quick_unit_slug').value = '';
     var modalEl = document.getElementById('quick_add_unit_modal');
+    modalEl.dataset.unitSelectId = selectId;
     if (modalEl && modalEl.parentNode !== document.body) {
         document.body.appendChild(modalEl);
     }
     var myModal = bootstrap.Modal.getOrCreateInstance(modalEl);
     myModal.show();
-    window.loadQuickMasterItemsList('unit', 'quick_unit_items_list', 'quick_unit_count_badge', ['#add_unit_select', '#edit_unit_select', 'select[name="unit"]']);
+    window.loadQuickMasterItemsList('unit', 'quick_unit_items_list', 'quick_unit_count_badge', ['#add_unit_select', '#edit_unit_select', 'select[name="rental_unit"]']);
 };
 
 window.openQuickLocationModal = function() {
@@ -4082,6 +4206,7 @@ window.submitQuickUnit = function() {
 
     var formData = new FormData();
     formData.append('name', name);
+    formData.append('slug', document.getElementById('quick_unit_slug').value.trim());
 
     fetch("{% url 'quick_add_expense_unit' %}", {
         method: 'POST',
@@ -4094,12 +4219,18 @@ window.submitQuickUnit = function() {
     .then(r => r.json())
     .then(data => {
         if (data.success) {
-            var optionHtml = `<option value="${data.name}">${data.name}</option>`;
-            $('#add_unit_select').append(optionHtml).val(data.name);
-            $('#edit_unit_select').append(optionHtml).val(data.name);
-
+            var selectId = document.getElementById('quick_add_unit_modal').dataset.unitSelectId;
+            document.querySelectorAll('#add_unit_select, #edit_unit_select, select[name="rental_unit"]').forEach(function(select) {
+                if (!Array.from(select.options).some(option => option.value === data.name)) {
+                    var option = new Option(data.name, data.name);
+                    option.dataset.masterUnit = 'true';
+                    select.add(option);
+                }
+                if (select.id === selectId) $(select).val(data.name).trigger('change');
+            });
             document.getElementById('quick_unit_name').value = '';
-            window.loadQuickMasterItemsList('unit', 'quick_unit_items_list', 'quick_unit_count_badge', ['#add_unit_select', '#edit_unit_select', 'select[name="unit"]']);
+            document.getElementById('quick_unit_slug').value = '';
+            window.loadQuickMasterItemsList('unit', 'quick_unit_items_list', 'quick_unit_count_badge', ['#add_unit_select', '#edit_unit_select', 'select[name="rental_unit"]']);
 
             if (typeof Toastify !== 'undefined') {
                 Toastify({
@@ -4821,7 +4952,7 @@ window.toggleFarmerRentalSwitch = function(itemId, isChecked, price, unit, callb
             }
 
             if (statusBtn && data.status) {
-                applyStatusStyle(statusBtn, data.status, itemId);
+                applyStatusStyle(statusBtn, data.status, itemId, data.status_options);
             }
 
             if (typeof Toastify !== 'undefined') {
@@ -4851,6 +4982,9 @@ window.toggleFarmerRentalSwitch = function(itemId, isChecked, price, unit, callb
 };
 
 window.updateFarmerRentalStatus = function(itemId, newStatus) {
+    var statusBtn = document.getElementById('rental_status_btn_' + itemId);
+    if (!statusBtn || statusBtn.disabled) return;
+    statusBtn.disabled = true;
     var formData = new FormData();
     formData.append('item_id', itemId);
     formData.append('status', newStatus);
@@ -4865,15 +4999,11 @@ window.updateFarmerRentalStatus = function(itemId, newStatus) {
     })
     .then(r => r.json())
     .then(data => {
+        if (data.status) applyStatusStyle(statusBtn, data.status, itemId, data.status_options);
         if (data.success) {
-            var statusBtn = document.getElementById('rental_status_btn_' + itemId);
-            if (statusBtn) {
-                applyStatusStyle(statusBtn, newStatus, itemId);
-            }
-
             if (typeof Toastify !== 'undefined') {
                 Toastify({
-                    text: "Status updated to '" + newStatus + "'!",
+                    text: data.message,
                     duration: 2500,
                     gravity: "top",
                     position: "right",
@@ -4881,20 +5011,32 @@ window.updateFarmerRentalStatus = function(itemId, newStatus) {
                 }).showToast();
             }
         } else {
-            alert('Error: ' + (data.error || 'Failed to update status'));
+            showInventoryStatusError(data.error || 'Failed to update status.');
         }
     })
     .catch(err => {
         console.error(err);
-        alert('Network error while updating status.');
-    });
+        showInventoryStatusError('Network error while updating status.');
+    })
+    .finally(() => { statusBtn.disabled = false; });
 };
 
-function applyStatusStyle(btnEl, status, itemId) {
-    var statusText = itemId ? document.getElementById('rental_status_text_' + itemId) : btnEl.querySelector('#rental_status_text_' + itemId);
-    var dotColor = '#059669';
+function showInventoryStatusError(message) {
+    if (typeof Swal !== 'undefined') {
+        Swal.fire({ icon: 'warning', title: 'Status could not be updated', text: message });
+    } else if (typeof Toastify !== 'undefined') {
+        Toastify({ text: message, duration: 4000 }).showToast();
+    }
+}
 
-    if (status === 'Available') {
+function applyStatusStyle(btnEl, status, itemId, statusOptions) {
+    var statusText = document.getElementById('rental_status_text_' + itemId);
+    var statusCell = btnEl.closest('td');
+    var previous = statusCell.dataset.search;
+    var dotColor = '#059669';
+    var maintenanceStatuses = ['Maintenance', 'Needs Repair', 'In Maintenance'];
+
+    if (status === 'Available' || status === 'Operational') {
         btnEl.style.background = '#ecfdf5';
         btnEl.style.color = '#059669';
         btnEl.style.borderColor = '#a7f3d0';
@@ -4904,7 +5046,7 @@ function applyStatusStyle(btnEl, status, itemId) {
         btnEl.style.color = '#d97706';
         btnEl.style.borderColor = '#fde68a';
         dotColor = '#d97706';
-    } else if (status === 'Maintenance' || status === 'Needs Repair') {
+    } else if (maintenanceStatuses.includes(status)) {
         btnEl.style.background = '#fef2f2';
         btnEl.style.color = '#dc2626';
         btnEl.style.borderColor = '#fecaca';
@@ -4917,7 +5059,31 @@ function applyStatusStyle(btnEl, status, itemId) {
     }
 
     if (statusText) {
-        statusText.innerHTML = '<span class="status-dot rounded-circle" style="width: 6px; height: 6px; display: inline-block; background: ' + dotColor + ';"></span> ' + status;
+        statusText.querySelector('.status-dot').style.background = dotColor;
+        statusText.lastChild.textContent = ' ' + status;
+    }
+    var options = statusCell.querySelectorAll('[data-next-status]');
+    if (statusOptions) {
+        options.forEach(option => { option.disabled = !statusOptions.includes(option.dataset.nextStatus); });
+    }
+    var booking = statusCell.querySelector('[data-next-status="Booked"]');
+    statusCell.querySelector('.status-maintenance-hint').classList.toggle('d-none', !booking.disabled || !maintenanceStatuses.includes(status));
+    if (previous !== status) {
+        statusCell.dataset.search = status;
+        var row = statusCell.closest('tr');
+        row.querySelectorAll('[data-status]').forEach(button => { button.dataset.status = status; });
+        var logOption = document.querySelector('#log_item_select option[value="' + itemId + '"]');
+        if (logOption) logOption.dataset.status = status;
+        [
+            ['inventoryOperationalCount', ['Available', 'Operational']],
+            ['inventoryMaintenanceCount', maintenanceStatuses]
+        ].forEach(function([id, statuses]) {
+            var count = document.getElementById(id);
+            count.textContent = Number(count.textContent) + Number(statuses.includes(status)) - Number(statuses.includes(previous));
+        });
+        if ($.fn.dataTable.isDataTable('#tableVehicle')) {
+            $('#tableVehicle').DataTable().row(row).invalidate('dom').draw(false);
+        }
     }
 }
 </script>

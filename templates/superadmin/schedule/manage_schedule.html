@@ -1265,7 +1265,8 @@ function deleteQuickCategory(id, name) {
                 });
             }
         } else {
-            if (window.Swal) Swal.fire({ icon: 'error', title: 'Delete failed', text: data.error || 'Failed to delete category.' });
+            if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete category.');
+            else if (window.Swal) Swal.fire({ icon: 'warning', title: 'Cannot Delete', text: data.error || 'Failed to delete category.' });
             else alert(data.error || 'Failed to delete category.');
         }
     })

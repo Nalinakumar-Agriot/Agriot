@@ -6,7 +6,7 @@ def my_setting(request):
     return {'MY_SETTING': settings, 'is_admin_portal_user': is_admin_user(request.user)}
 
 def language_code(request):
-    return {"LANGUAGE_CODE": request.LANGUAGE_CODE}
+    return {"LANGUAGE_CODE": getattr(request, "LANGUAGE_CODE", getattr(settings, "LANGUAGE_CODE", "en"))}
 
 def get_cookie(request):
     return {"COOKIES": request.COOKIES}
@@ -183,7 +183,7 @@ def menu_data(request):
                                 staff_filtered_menu.append(item)
                             else:
                                 item_name = item.get('name')
-                                if item_name in expanded_perms or item_name in ['Dashboards', 'Dashboard']:
+                                if item_name in expanded_perms:
                                     staff_filtered_menu.append(item)
                         menu['menu'] = staff_filtered_menu
             except Exception as e:
@@ -217,31 +217,17 @@ def menu_data(request):
 
 def notifications_data(request):
     """
-    Fetches the unread notifications for the current authenticated user.
-    If the user has a specific role, also fetches broadcast notifications for that role.
+    Fetches the unread notifications for the current authenticated user in their active workspace.
+    Supports role scoping, farmer workspace, and manager farm scoping.
     """
     if not request.user.is_authenticated:
         return {'notifications': [], 'unread_notifications_count': 0}
 
-    from auth.models import SystemNotification
-    from django.db.models import Q
+    from apps.farmer.notification_utils import get_scoped_notifications
 
-    role = None
-    if hasattr(request.user, 'profile'):
-        role = request.user.profile.role
-
-    if role == 'superadmin':
-        # Admin can see ALL notifications across the platform
-        query = Q()
-    else:
-        # Normal users see their own notifications + role broadcasts
-        query = Q(user=request.user)
-        if role:
-            query |= Q(user__isnull=True, role_target=role)
-
-    # Fetch top 10 notifications that match the user or role
-    notifications = SystemNotification.objects.filter(query).order_by('-created_at')[:10]
-    unread_count = SystemNotification.objects.filter(query, is_read=False).count()
+    qs = get_scoped_notifications(request.user, request=request)
+    notifications = qs[:10]
+    unread_count = qs.filter(is_read=False).count()
 
     return {
         'notifications': notifications,
@@ -251,18 +237,27 @@ def notifications_data(request):
 def farmer_subscription_context(request):
     """
     Supplies active farmer subscription status, expiry warnings, and view-only state
-    to all templates when a farmer is logged in.
+    to all templates when a farmer or farm manager is logged in.
     """
     from auth.portals import is_admin_user
     if not request.user.is_authenticated or is_admin_user(request.user):
         return {'farmer_subscription_info': None}
 
-    profile = getattr(request.user, 'profile', None)
-    if not profile or getattr(profile, 'role', '') != 'farmer':
-        return {'farmer_subscription_info': None}
+    from apps.farmer.workspaces import resolve_workspace
+    profile, staff = resolve_workspace(request)
+    if not profile:
+        user_prof = getattr(request.user, 'profile', None)
+        if user_prof and getattr(user_prof, 'role', '') == 'farmer':
+            profile = user_prof
+        else:
+            return {'farmer_subscription_info': None}
 
     from apps.superadmin.subscription_utils import get_farmer_subscription_details
-    details = get_farmer_subscription_details(profile)
+    details = dict(get_farmer_subscription_details(profile) or {})
+    details['is_manager_workspace'] = bool(staff)
+    details['has_subscription_alert'] = bool(
+        details.get('has_no_plan') or details.get('is_expired') or details.get('is_expiring_soon')
+    )
     return {'farmer_subscription_info': details}
 
 
@@ -296,10 +291,16 @@ def workspace_context(request):
 
     can_register_own_farm = not any(w['type'] == 'farmer' for w in workspaces)
 
+    from apps.farmer.workspaces import resolve_workspace
+    active_farmer_prof, active_staff_obj = resolve_workspace(request)
+    active_manager_name = active_staff_obj.name if active_staff_obj else (current_ws.get('manager_name') if current_ws else None)
+
     return {
         'current_workspace': current_ws,
         'user_workspaces': workspaces,
         'has_multiple_workspaces': len(workspaces) > 1,
         'can_register_own_farm': can_register_own_farm,
+        'active_manager_name': active_manager_name,
+        'active_manager_staff': active_staff_obj,
     }
 

@@ -943,7 +943,8 @@ document.querySelectorAll('.role-filter').forEach(item => {
                 });
                 renderFarmerQuickServiceClassList();
             } else {
-                alert(data.error || 'Failed to delete location type');
+                if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete location type');
+                else alert(data.error || 'Failed to delete location type');
             }
         })
         .catch(err => {
@@ -1443,7 +1444,8 @@ document.querySelectorAll('.role-filter').forEach(item => {
                 });
                 renderFarmerQuickDesignationList();
             } else {
-                alert(data.error || 'Failed to delete designation');
+                if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete designation');
+                else alert(data.error || 'Failed to delete designation');
             }
         });
     }
@@ -1602,7 +1604,8 @@ document.querySelectorAll('.role-filter').forEach(item => {
                 });
                 renderFarmerQuickSkillList();
             } else {
-                alert(data.error || 'Failed to delete skill');
+                if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete skill');
+                else alert(data.error || 'Failed to delete skill');
             }
         });
     }
@@ -1761,7 +1764,8 @@ document.querySelectorAll('.role-filter').forEach(item => {
                 });
                 renderFarmerQuickWageUnitList();
             } else {
-                alert(data.error || 'Failed to delete unit');
+                if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete unit');
+                else alert(data.error || 'Failed to delete unit');
             }
         });
     }
@@ -2307,9 +2311,9 @@ let priceAnalysisChart;
     <div id="priceAnalysisView" style="display: none;">
       <!-- Filter Card -->
       <div class="card mb-2">
-        <div class="card-body d-flex flex-wrap gap-3 align-items-end p-3">
-            <div style="flex: 1; min-width: 150px;">
-                <label class="form-label small text-muted mb-1">Crop</label>
+        <div class="card-body price-analysis-filter-row d-flex flex-wrap gap-3 align-items-end p-3">
+            <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+                <label class="form-label small text-muted mb-1 d-block">Crop</label>
                 <select class="form-select text-secondary" id="analysisCrop">
                     <option value="All">All Crops</option>
                     {% for crop in all_crops %}
@@ -2317,8 +2321,8 @@ let priceAnalysisChart;
                     {% endfor %}
                 </select>
             </div>
-            <div style="flex: 1; min-width: 150px;">
-                <label class="form-label small text-muted mb-1">Market</label>
+            <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+                <label class="form-label small text-muted mb-1 d-block">Market</label>
                 <select class="form-select text-secondary" id="analysisMarket">
                     <option value="All">All Markets</option>
                     {% for term in terminals %}
@@ -2326,15 +2330,15 @@ let priceAnalysisChart;
                     {% endfor %}
                 </select>
             </div>
-            <div style="flex: 1; min-width: 150px;">
-                <label class="form-label small text-muted mb-1">From Date</label>
+            <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+                <label class="form-label small text-muted mb-1 d-block">From Date</label>
                 <input type="date" class="form-control text-secondary" id="analysisFromDate">
             </div>
-            <div style="flex: 1; min-width: 150px;">
-                <label class="form-label small text-muted mb-1">To Date</label>
+            <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+                <label class="form-label small text-muted mb-1 d-block">To Date</label>
                 <input type="date" class="form-control text-secondary" id="analysisToDate">
             </div>
-            <div>
+            <div class="price-analysis-filter-action">
                 <button type="button" class="btn btn-primary px-4" onclick="loadPriceAnalysisChart()">Go</button>
             </div>
         </div>

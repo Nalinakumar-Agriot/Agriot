@@ -35,84 +35,271 @@
   background-color: #fee2e2;
   color: #ef4444;
 }
+
+/* Crop Price Details Card & Rows */
+.crop-price-section {
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.crop-add-btn {
+  background-color: #16a34a;
+  border: none;
+  color: #ffffff;
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+.crop-add-btn:hover,
+.crop-add-btn:focus {
+  background-color: #15803d;
+  color: #ffffff;
+}
+.crop-price-row {
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.crop-price-row:last-child {
+  margin-bottom: 0;
+}
+.crop-price-row:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+.crop-price-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 0.95fr) minmax(0, 1.15fr) 38px;
+  gap: 10px;
+  align-items: start;
+}
+@media (max-width: 767.98px) {
+  .crop-price-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}
+.crop-price-grid > div {
+  min-width: 0;
+}
+.crop-price-section .crop-price-row .input-group > select + .select2-container {
+  flex: 1 1 auto !important;
+  width: 1% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+.crop-price-section .crop-price-row .input-group > select + .select2-container .select2-selection--single {
+  height: 38px !important;
+  width: 100% !important;
+}
+.crop-price-section .crop-price-row .input-group > .btn {
+  flex: 0 0 auto;
+  height: 38px;
+  min-height: 38px;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+.crop-price-section .crop-price-row .input-group > .input-group-text {
+  height: 38px;
+  min-height: 38px;
+}
+.crop-quick-btn {
+  background-color: #f69c55 !important;
+  border-color: #f69c55 !important;
+  color: #ffffff !important;
+}
+.crop-quick-btn:hover,
+.crop-quick-btn:focus {
+  background-color: #ea8638 !important;
+  border-color: #ea8638 !important;
+  color: #ffffff !important;
+}
+.crop-delete-btn {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #fff1f2;
+  color: #ef4444;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+.crop-delete-btn:hover {
+  background-color: #fee2e2;
+  color: #dc2626;
+  border-color: #fca5a5;
+}
+@media (max-width: 767.98px) {
+  .crop-delete-btn {
+    width: 100%;
+  }
+}
+.crop-empty-state {
+  background-color: #ffffff;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  padding: 18px 12px;
+}
+.buyer-modal-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background-color: #fff7ed;
+  color: #ea580c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
 </style>
 {% endblock %}
 
 {% block page_js %}
 {{ block.super }}
 <script>
+function notifyMarket(message, type) {
+    if (typeof window.showAppToast === 'function') {
+        window.showAppToast(message, type || 'info');
+    } else {
+        alert(message);
+    }
+}
+
+function getSectionFromElement(el) {
+    return el ? el.closest('.crop-price-section') : null;
+}
+
+function updateCropRowCount(section) {
+    if (!section) return;
+    let rows = section.querySelectorAll('.crop-price-row');
+    let count = rows.length;
+    let badge = section.querySelector('.crop-count-badge');
+    if (badge) {
+        badge.textContent = count + (count === 1 ? ' Crop' : ' Crops');
+    }
+    let emptyState = section.querySelector('.crop-empty-state');
+    if (emptyState) {
+        emptyState.classList.toggle('d-none', count > 0);
+    }
+}
+
 function updateCropOptions(container) {
     if (!container) return;
     let selects = container.querySelectorAll('select[name="crop_name[]"]');
     let selectedValues = [];
     selects.forEach(s => {
-        if(s.value) selectedValues.push(s.value);
+        if (s.value) selectedValues.push(s.value.toLowerCase());
     });
 
     selects.forEach(s => {
+        let currentLower = (s.value || '').toLowerCase();
         Array.from(s.options).forEach(opt => {
-            if (opt.value && selectedValues.includes(opt.value) && opt.value !== s.value) {
-                opt.style.display = 'none';
+            let optLower = (opt.value || '').toLowerCase();
+            if (optLower && selectedValues.includes(optLower) && optLower !== currentLower) {
                 opt.disabled = true;
             } else {
-                opt.style.display = '';
                 opt.disabled = false;
             }
         });
     });
 }
 
-document.addEventListener('change', function(e) {
-    if(e.target.name === 'crop_name[]') {
-        let container = e.target.closest('.border');
-        updateCropOptions(container);
+function ensureSelectOption(selectEl, value, label) {
+    if (!selectEl || !value) return;
+    let targetLower = value.toLowerCase();
+    for (let i = 0; i < selectEl.options.length; i++) {
+        if (selectEl.options[i].value.toLowerCase() === targetLower) {
+            return;
+        }
     }
-});
+    selectEl.add(new Option(label || value, value));
+}
 
-function addCropRow(btn) {
-    let container = btn.closest('.border');
-    let rowsContainer = container.querySelector('[id^="cropPriceRows"]');
-    
-    // Find the first row within this specific container to clone
-    let firstRow = rowsContainer.querySelector('.crop-price-row');
-    if (!firstRow) return;
-    let row = firstRow.cloneNode(true);
-    
-    let priceInput = row.querySelector('input[name="crop_price[]"]');
-    if (priceInput) priceInput.value = '';
-    
-    let newSelect = row.querySelector('select[name="crop_name[]"]');
-    if (newSelect) {
-        Array.from(newSelect.options).forEach(opt => {
-            opt.style.display = '';
-            opt.disabled = false;
-        });
-        newSelect.value = "";
+function removeSelectOption(selectEl, value) {
+    if (!selectEl || !value) return;
+    let targetLower = value.toLowerCase();
+    let changedSelected = false;
+    for (let i = selectEl.options.length - 1; i >= 0; i--) {
+        if (selectEl.options[i].value.toLowerCase() === targetLower) {
+            if (selectEl.options[i].selected) {
+                changedSelected = true;
+            }
+            selectEl.remove(i);
+        }
     }
+    if (changedSelected && window.jQuery) {
+        $(selectEl).val('').trigger('change');
+    }
+}
 
-    let selectGroup = row.querySelector('.crop-select-group');
-    let addGroup = row.querySelector('.crop-add-group');
-    if (selectGroup) selectGroup.style.display = 'flex';
-    if (addGroup) {
-        addGroup.style.display = 'none';
-        let newCropInput = addGroup.querySelector('.new-crop-input');
-        if (newCropInput) newCropInput.value = '';
-    }
-    
-    let newUnitSelect = row.querySelector('select[name="crop_unit[]"]');
-    if (newUnitSelect) {
-        var hasQuintal = false;
-        for (var i = 0; i < newUnitSelect.options.length; i++) {
-            if (newUnitSelect.options[i].value === 'Quintal') {
-                hasQuintal = true;
-                break;
+function createCropRowFromTemplate(values) {
+    let tpl = document.getElementById('cropRowTemplate');
+    if (!tpl) return null;
+    let frag = tpl.content.cloneNode(true);
+    let row = frag.querySelector('.crop-price-row');
+    if (!row) return null;
+
+    if (values) {
+        let cropSelect = row.querySelector('select[name="crop_name[]"]');
+        let priceInput = row.querySelector('input[name="crop_price[]"]');
+        let unitSelect = row.querySelector('select[name="crop_unit[]"]');
+
+        if (cropSelect && values.name) {
+            ensureSelectOption(cropSelect, values.name, values.name);
+            cropSelect.value = values.name;
+        }
+        if (priceInput) {
+            priceInput.value = values.price != null ? values.price : '';
+        }
+        if (unitSelect) {
+            if (values.unit) {
+                ensureSelectOption(unitSelect, values.unit, values.unit);
+                unitSelect.value = values.unit;
+            } else {
+                unitSelect.value = '';
             }
         }
-        newUnitSelect.value = hasQuintal ? 'Quintal' : (newUnitSelect.options.length > 1 ? newUnitSelect.options[1].value : '');
     }
-    
+    return row;
+}
+
+if (window.jQuery) {
+    $(document).on('change select2:select', '.crop-price-section select[name="crop_name[]"]', function() {
+        if (window.AgriValidate) window.AgriValidate.clearError(this);
+        updateCropOptions(getSectionFromElement(this));
+    });
+    $(document).on('change select2:select', '.crop-price-section select[name="crop_unit[]"]', function() {
+        if (window.AgriValidate) window.AgriValidate.clearError(this);
+    });
+    $(document).on('input', '.crop-price-section input[name="crop_price[]"], .crop-price-section .new-crop-input', function() {
+        if (window.AgriValidate) window.AgriValidate.clearError(this);
+    });
+}
+
+function addCropRow(btn) {
+    let section = getSectionFromElement(btn);
+    if (!section) return;
+    let rowsContainer = section.querySelector('[id^="cropPriceRows"]');
+    if (!rowsContainer) return;
+
+    let row = createCropRowFromTemplate();
+    if (!row) return;
+
     rowsContainer.appendChild(row);
-    updateCropOptions(container);
+    if (typeof window.initAgriSelect2 === 'function') {
+        window.initAgriSelect2(row);
+    }
+    updateCropRowCount(section);
+    updateCropOptions(section);
 }
 
 function quickPriceUpdate(btn, terminalId, cropName, delta) {
@@ -136,7 +323,6 @@ function quickPriceUpdate(btn, terminalId, cropName, delta) {
     if (badge) {
         badge.dataset.price = newPrice;
         badge.dataset.prev = currentPrice;
-        // Recalculate %
         const prev = currentPrice;
         if (prev > 0) {
             const pct = ((newPrice - prev) / prev * 100).toFixed(1);
@@ -181,97 +367,218 @@ function quickPriceUpdate(btn, terminalId, cropName, delta) {
         })
     }).then(r => r.json()).then(data => {
         if (!data.success) {
-            priceSpan.textContent = currentPrice; // revert on error
+            priceSpan.textContent = currentPrice;
+            notifyMarket(data.error || 'Failed to update price.', 'error');
         }
     }).catch(() => {
-        priceSpan.textContent = currentPrice; // revert on network error
+        priceSpan.textContent = currentPrice;
+        notifyMarket('Network error updating price.', 'error');
     });
 }
 
-function toggleInlineCrop(btn) {
-    let col = btn.closest('.col-md-4');
+function toggleInlineCrop(btn, forceMode) {
+    let col = btn ? btn.closest('.crop-field-col') : null;
+    if (!col) return;
     let selectGroup = col.querySelector('.crop-select-group');
     let addGroup = col.querySelector('.crop-add-group');
-    
-    if (selectGroup.style.display === 'none') {
-        selectGroup.style.display = 'flex';
-        addGroup.style.display = 'none';
-        addGroup.querySelector('.new-crop-input').value = '';
+    let selectEl = col.querySelector('select[name="crop_name[]"]');
+    let inputEl = col.querySelector('.new-crop-input');
+    if (!selectGroup || !addGroup) return;
+
+    if (window.AgriValidate) {
+        if (selectEl) window.AgriValidate.clearError(selectEl);
+        if (inputEl) window.AgriValidate.clearError(inputEl);
+    }
+
+    let showAdd = forceMode ? (forceMode === 'add') : addGroup.classList.contains('d-none');
+    if (showAdd) {
+        selectGroup.classList.add('d-none');
+        addGroup.classList.remove('d-none');
+        if (inputEl) {
+            inputEl.value = '';
+            setTimeout(() => inputEl.focus(), 20);
+        }
     } else {
-        selectGroup.style.display = 'none';
-        addGroup.style.display = 'flex';
-        addGroup.querySelector('.new-crop-input').focus();
+        addGroup.classList.add('d-none');
+        selectGroup.classList.remove('d-none');
+        if (inputEl) inputEl.value = '';
     }
 }
 
-function saveInlineCrop(btn) {
-    let col = btn.closest('.col-md-4');
-    let input = col.querySelector('.new-crop-input');
-    let name = input.value.trim();
-    
-    if (!name) {
-        alert('Please enter a crop name.');
-        return;
+function handleInlineCropKeydown(event, input) {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        saveInlineCrop(input);
+    } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleInlineCrop(input, 'select');
     }
-    
-    // Disable inputs while saving
-    input.disabled = true;
-    btn.disabled = true;
-    
-    fetch("{% url 'ajax_quick_add_crop' %}", {
+}
+
+function addCropOptionToPageFilters(cropName) {
+    let analysisSelect = document.getElementById('analysisCrop');
+    if (analysisSelect) {
+        ensureSelectOption(analysisSelect, cropName, cropName);
+    }
+    let filterMenu = document.querySelector('#cropFilterBtn + .dropdown-menu');
+    if (filterMenu) {
+        let targetLower = cropName.toLowerCase();
+        let exists = Array.from(filterMenu.querySelectorAll('.crop-filter-opt')).some(a => (a.dataset.val || '').toLowerCase() === targetLower);
+        if (!exists) {
+            let li = document.createElement('li');
+            let a = document.createElement('a');
+            a.className = 'dropdown-item filter-dropdown-opt crop-filter-opt d-flex align-items-center justify-content-between';
+            a.href = 'javascript:void(0)';
+            a.dataset.val = cropName;
+
+            let left = document.createElement('span');
+            left.className = 'd-flex align-items-center gap-2';
+            let dot = document.createElement('span');
+            dot.className = 'rounded-circle';
+            dot.style.cssText = 'width: 8px; height: 8px; background-color: #22c55e;';
+            let txt = document.createElement('span');
+            txt.className = 'crop-opt-text';
+            txt.textContent = cropName;
+            left.appendChild(dot);
+            left.appendChild(txt);
+
+            let check = document.createElement('i');
+            check.className = 'ri-check-line check-mark d-none';
+            a.appendChild(left);
+            a.appendChild(check);
+            li.appendChild(a);
+            filterMenu.appendChild(li);
+        }
+    }
+}
+
+function saveInlineCrop(triggerEl) {
+    let col = triggerEl ? triggerEl.closest('.crop-field-col') : null;
+    if (!col) return Promise.resolve(false);
+    let input = col.querySelector('.new-crop-input');
+    let saveBtn = col.querySelector('.save-inline-crop-btn');
+    let select = col.querySelector('select[name="crop_name[]"]');
+    let section = getSectionFromElement(col);
+    let name = (input ? input.value : '').trim();
+
+    if (!name) {
+        if (window.AgriValidate && input) {
+            window.AgriValidate.showError(input, 'Please enter a crop name.');
+        } else {
+            notifyMarket('Please enter a crop name.', 'warning');
+        }
+        if (input) input.focus();
+        return Promise.resolve(false);
+    }
+
+    if (section) {
+        let duplicateInSibling = Array.from(section.querySelectorAll('select[name="crop_name[]"]')).some(s => {
+            return s !== select && (s.value || '').trim().toLowerCase() === name.toLowerCase();
+        });
+        if (duplicateInSibling) {
+            if (window.AgriValidate && input) {
+                window.AgriValidate.showError(input, `"${name}" is already selected in another row.`);
+            } else {
+                notifyMarket(`"${name}" is already selected in another row.`, 'warning');
+            }
+            if (input) input.focus();
+            return Promise.resolve(false);
+        }
+    }
+
+    if (input) input.disabled = true;
+    if (saveBtn) saveBtn.disabled = true;
+
+    return fetch("{% url 'ajax_quick_add_crop' %}", {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
             "X-CSRFToken": "{{ csrf_token }}"
         },
-        body: JSON.stringify({
-            crop_name: name
-        })
+        body: JSON.stringify({ crop_name: name })
     }).then(r => r.json()).then(data => {
-        input.disabled = false;
-        btn.disabled = false;
-        
-        if (data.success) {
-            // Add option to ALL crop selects on the page
+        if (input) input.disabled = false;
+        if (saveBtn) saveBtn.disabled = false;
+
+        if (data.success && data.crop && data.crop.name) {
+            let savedName = data.crop.name;
             document.querySelectorAll('select[name="crop_name[]"]').forEach(s => {
-                let opt = new Option(data.crop.name, data.crop.name);
-                s.add(opt);
+                ensureSelectOption(s, savedName, savedName);
             });
-            
-            // Select it in the active one
-            let select = col.querySelector('select[name="crop_name[]"]');
-            if (select) {
-                select.value = data.crop.name;
-                let container = select.closest('.border');
-                if (container) updateCropOptions(container);
+            let tpl = document.getElementById('cropRowTemplate');
+            if (tpl) {
+                ensureSelectOption(tpl.content.querySelector('select[name="crop_name[]"]'), savedName, savedName);
             }
-            
-            // Revert back to select view
-            toggleInlineCrop(btn);
+            addCropOptionToPageFilters(savedName);
+
+            if (select) {
+                select.value = savedName;
+                if (window.jQuery) {
+                    $(select).trigger('change');
+                }
+                if (window.AgriValidate) window.AgriValidate.clearError(select);
+            }
+            if (section) updateCropOptions(section);
+
+            toggleInlineCrop(col, 'select');
+            notifyMarket(`Crop "${savedName}" added successfully!`, 'success');
+            return true;
         } else {
-            alert(data.error);
+            let errMsg = data.error || 'Failed to add crop.';
+            if (window.AgriValidate && input) {
+                window.AgriValidate.showError(input, errMsg);
+            } else {
+                notifyMarket(errMsg, 'error');
+            }
+            return false;
         }
-    }).catch(err => {
-        input.disabled = false;
-        btn.disabled = false;
-        alert('An error occurred.');
+    }).catch(() => {
+        if (input) input.disabled = false;
+        if (saveBtn) saveBtn.disabled = false;
+        notifyMarket('An error occurred while adding the crop.', 'error');
+        return false;
     });
 }
 
 let rowToDelete = null;
 let containerToUpdate = null;
 
+function isCropRowEmpty(row) {
+    if (!row) return true;
+    let cropSelect = row.querySelector('select[name="crop_name[]"]');
+    let priceInput = row.querySelector('input[name="crop_price[]"]');
+    let newCropInput = row.querySelector('.new-crop-input');
+    let hasCrop = cropSelect && (cropSelect.value || '').trim() !== '';
+    let hasPrice = priceInput && (priceInput.value || '').trim() !== '';
+    let hasNewCrop = newCropInput && (newCropInput.value || '').trim() !== '';
+    return !hasCrop && !hasPrice && !hasNewCrop;
+}
+
 function removeCropRow(btn) {
-    rowToDelete = btn.closest('.crop-price-row');
-    containerToUpdate = btn.closest('.border');
+    let row = btn.closest('.crop-price-row');
+    let section = getSectionFromElement(btn);
+    if (!row) return;
+
+    if (isCropRowEmpty(row)) {
+        row.remove();
+        updateCropRowCount(section);
+        updateCropOptions(section);
+        return;
+    }
+
+    rowToDelete = row;
+    containerToUpdate = section;
     $('#delete_crop_confirm_modal').modal('show');
 }
 
 function drawSparkline(canvas) {
     const raw = canvas.dataset.history || '';
     const trend = canvas.dataset.trend || 'flat';
-    const values = raw.split(',').map(Number).filter(v => !isNaN(v));
-    if (values.length < 2) return;
+    let values = raw.split(',').map(Number).filter(v => !isNaN(v));
+    if (values.length === 0) return;
+    if (values.length === 1) values = [values[0], values[0]];
 
     const dpr = window.devicePixelRatio || 1;
     const W = canvas.offsetWidth || 100;
@@ -350,16 +657,9 @@ function renderPctBadge(span) {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
-    document.querySelectorAll('.border:has(select[name="crop_name[]"])').forEach(container => {
-        updateCropOptions(container);
-    });
-    
-    // In case the browser doesn't support :has selector:
-    document.querySelectorAll('form').forEach(form => {
-        let container = form.querySelector('.border');
-        if (container) {
-            updateCropOptions(container);
-        }
+    document.querySelectorAll('.crop-price-section').forEach(section => {
+        updateCropRowCount(section);
+        updateCropOptions(section);
     });
 
     document.querySelectorAll('.sparkline-canvas').forEach(drawSparkline);
@@ -368,6 +668,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 function addCrop(suffix) {
   let input = document.getElementById("customCrop" + suffix);
+  if (!input) return;
   let value = input.value.trim();
 
   if (value === "") return;
@@ -375,9 +676,15 @@ function addCrop(suffix) {
   let tag = document.createElement("span");
   tag.className = "badge bg-primary d-flex align-items-center custom-crop-item" + suffix;
   tag.dataset.value = value;
-  tag.innerHTML = value + ' <span onclick="this.parentElement.remove()" style="cursor:pointer;margin-left:6px;">×</span>';
+  tag.textContent = value + ' ';
+  let closeBtn = document.createElement('span');
+  closeBtn.textContent = '×';
+  closeBtn.style.cssText = 'cursor:pointer;margin-left:6px;';
+  closeBtn.onclick = function() { tag.remove(); };
+  tag.appendChild(closeBtn);
 
-  document.getElementById("cropList" + suffix).appendChild(tag);
+  let listEl = document.getElementById("cropList" + suffix);
+  if (listEl) listEl.appendChild(tag);
   input.value = "";
 }
 
@@ -387,7 +694,132 @@ function prepareForm(suffix) {
     items.forEach(item => {
         crops.push(item.dataset.value);
     });
-    document.getElementById("custom_crops_json" + suffix).value = JSON.stringify(crops);
+    let hidden = document.getElementById("custom_crops_json" + suffix);
+    if (hidden) hidden.value = JSON.stringify(crops);
+    return true;
+}
+
+function validateBuyerCropRows(form) {
+    let rows = form.querySelectorAll('.crop-price-row');
+    let seenCrops = new Set();
+    let valid = true;
+    let firstInvalidEl = null;
+
+    rows.forEach(row => {
+        let cropSelect = row.querySelector('select[name="crop_name[]"]');
+        let priceInput = row.querySelector('input[name="crop_price[]"]');
+        let unitSelect = row.querySelector('select[name="crop_unit[]"]');
+
+        if (window.AgriValidate) {
+            if (cropSelect) window.AgriValidate.clearError(cropSelect);
+            if (priceInput) window.AgriValidate.clearError(priceInput);
+            if (unitSelect) window.AgriValidate.clearError(unitSelect);
+        }
+
+        let cropVal = cropSelect ? (cropSelect.value || '').trim() : '';
+        let priceVal = priceInput ? (priceInput.value || '').trim() : '';
+        let unitVal = unitSelect ? (unitSelect.value || '').trim() : '';
+
+        if (!cropVal && !priceVal) {
+            return; // empty row is skipped server-side
+        }
+
+        if (priceVal && !cropVal) {
+            valid = false;
+            if (window.AgriValidate && cropSelect) {
+                window.AgriValidate.showError(cropSelect, 'Please select a crop for this price.');
+            }
+            if (!firstInvalidEl) firstInvalidEl = cropSelect;
+        }
+
+        if (cropVal) {
+            let key = cropVal.toLowerCase();
+            if (seenCrops.has(key)) {
+                valid = false;
+                if (window.AgriValidate && cropSelect) {
+                    window.AgriValidate.showError(cropSelect, 'Duplicate crop selected.');
+                }
+                if (!firstInvalidEl) firstInvalidEl = cropSelect;
+            }
+            seenCrops.add(key);
+
+            if (!unitVal) {
+                valid = false;
+                if (window.AgriValidate && unitSelect) {
+                    window.AgriValidate.showError(unitSelect, 'Please select a unit.');
+                }
+                if (!firstInvalidEl) firstInvalidEl = unitSelect;
+            }
+        }
+
+        if (priceVal !== '') {
+            let num = Number(priceVal);
+            if (isNaN(num) || num < 0) {
+                valid = false;
+                if (window.AgriValidate && priceInput) {
+                    window.AgriValidate.showError(priceInput, 'Enter a valid non-negative price.');
+                }
+                if (!firstInvalidEl) firstInvalidEl = priceInput;
+            }
+        }
+    });
+
+    if (!valid && firstInvalidEl) {
+        firstInvalidEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        notifyMarket('Please fix the highlighted crop price details.', 'warning');
+    }
+    return valid;
+}
+
+function handleBuyerFormSubmit(event, form, suffix) {
+    if (form.dataset.confirmedSubmit === '1') {
+        prepareForm(suffix);
+        return true;
+    }
+
+    if (window.AgriValidate && !window.AgriValidate.validate(form)) {
+        if (event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+        return false;
+    }
+
+    let openAddGroups = Array.from(form.querySelectorAll('.crop-add-group:not(.d-none)'));
+    let pendingInputs = [];
+    openAddGroups.forEach(group => {
+        let inp = group.querySelector('.new-crop-input');
+        if (inp && inp.value.trim()) {
+            pendingInputs.push(inp);
+        } else {
+            toggleInlineCrop(group, 'select');
+        }
+    });
+
+    if (pendingInputs.length > 0) {
+        if (event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+        Promise.all(pendingInputs.map(inp => saveInlineCrop(inp))).then(results => {
+            if (results.every(Boolean) && validateBuyerCropRows(form)) {
+                prepareForm(suffix);
+                form.dataset.confirmedSubmit = '1';
+                form.submit();
+            }
+        });
+        return false;
+    }
+
+    if (!validateBuyerCropRows(form)) {
+        if (event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+        return false;
+    }
+
+    prepareForm(suffix);
     return true;
 }
 
@@ -395,42 +827,48 @@ document.addEventListener('DOMContentLoaded', function() {
     const searchInput = document.getElementById('searchInput');
     const cropFilter = document.getElementById('cropFilter');
     const demandFilter = document.getElementById('demandFilter');
-    
+
     function filterCards() {
-        const term = searchInput ? searchInput.value.toLowerCase() : '';
+        const term = searchInput ? searchInput.value.toLowerCase().trim() : '';
         const crop = cropFilter ? cropFilter.value.toLowerCase() : 'all';
         const demand = demandFilter ? demandFilter.value.toLowerCase() : 'all';
-        
+
         const cards = document.querySelectorAll('.hub-buyer-card');
+        let visibleCount = 0;
         cards.forEach(card => {
             const text = card.innerText.toLowerCase();
             const cardDemand = (card.getAttribute('data-demand') || '').toLowerCase();
             const cardCrops = (card.getAttribute('data-crops') || '').toLowerCase();
-            
+
             let show = true;
-            
+
             if (term && !text.includes(term)) {
                 show = false;
             }
-            
+
             if (demand !== 'all' && demand !== cardDemand) {
                 show = false;
             }
-            
+
             if (crop !== 'all') {
                 const cropsArray = cardCrops.split(',').map(c => c.trim()).filter(c => c);
                 if (!cropsArray.includes(crop)) {
                     show = false;
                 }
             }
-            
-            card.style.display = show ? 'block' : 'none';
+
+            card.style.display = show ? '' : 'none';
+            if (show) visibleCount++;
         });
+
+        const noMatchesEl = document.getElementById('hubFilterEmptyState');
+        if (noMatchesEl) {
+            noMatchesEl.classList.toggle('d-none', !(cards.length > 0 && visibleCount === 0));
+        }
     }
 
-    if(searchInput) searchInput.addEventListener('input', filterCards);
-    
-    // Handle both select2 events and native change events
+    if (searchInput) searchInput.addEventListener('input', filterCards);
+
     if (typeof jQuery !== 'undefined') {
         if (cropFilter) $(cropFilter).on('change select2:select', filterCards);
         if (demandFilter) $(demandFilter).on('change select2:select', filterCards);
@@ -438,7 +876,6 @@ document.addEventListener('DOMContentLoaded', function() {
     if (cropFilter) cropFilter.addEventListener('change', filterCards);
     window.filterCards = filterCards;
 
-    // Crop Filter Click Handler
     $(document).on('click', '.crop-filter-opt', function (e) {
         e.preventDefault();
         let val = $(this).data('val');
@@ -452,7 +889,6 @@ document.addEventListener('DOMContentLoaded', function() {
         filterCards();
     });
 
-    // Demand Filter Click Handler
     $(document).on('click', '.demand-filter-opt', function (e) {
         e.preventDefault();
         let val = $(this).data('val');
@@ -507,52 +943,100 @@ document.addEventListener('click', function (e) {
 $(document).ready(function() {
     // Reset Add Buyer form on modal close
     $('#add_purchase_modal').on('hidden.bs.modal', function () {
-        $(this).find('form')[0].reset();
-        $(this).find('.select2').val('').trigger('change');
-        
-        // Reset the crops to just one empty row
-        let rows = $(this).find('.crop-price-row');
-        if (rows.length > 1) {
-            rows.not(':first').remove();
-        }
-        let firstRow = $(this).find('.crop-price-row').first();
-        firstRow.find('select[name="crop_name[]"]').val('');
-        firstRow.find('input[name="crop_price[]"]').val('');
-        firstRow.find('input[name="crop_unit[]"]').val('Quintal');
-        
-        let container = $(this).find('.border')[0];
-        if (container) updateCropOptions(container);
-    });
+        let form = $(this).find('form')[0];
+        if (!form) return;
+        delete form.dataset.confirmedSubmit;
+        form.reset();
+        if (window.AgriValidate) window.AgriValidate.clear(form);
 
-    // Store original HTML for edit modals to handle DOM resets
-    $('[id^="edit_purchase_modal_"]').each(function() {
-        let rowsContainer = $(this).find('[id^="cropPriceRows_"]');
-        $(this).data('original-rows', rowsContainer.html());
-    });
-
-    // Reset Edit Buyer form on modal close (reverts values and DOM to initial state)
-    $('[id^="edit_purchase_modal_"]').on('hidden.bs.modal', function () {
-        $(this).find('form')[0].reset();
-        $(this).find('.select2').each(function() {
-            let originalValue = $(this).find('option[selected]').val() || '';
-            $(this).val(originalValue).trigger('change');
+        $(this).find('select[name="district"], select[name="demand"]').each(function() {
+            let defOpt = $(this).find('option[selected]').val();
+            let fallback = this.options.length ? this.options[0].value : '';
+            $(this).val(defOpt !== undefined ? defOpt : fallback).trigger('change');
         });
-        
-        // Restore DOM for crops (removes dynamically added and restores dynamically removed rows)
-        let rowsContainer = $(this).find('[id^="cropPriceRows_"]');
-        if ($(this).data('original-rows')) {
-            rowsContainer.html($(this).data('original-rows'));
+
+        let rowsContainer = document.getElementById('cropPriceRows');
+        if (rowsContainer) {
+            rowsContainer.innerHTML = '';
+            let freshRow = createCropRowFromTemplate();
+            if (freshRow) {
+                rowsContainer.appendChild(freshRow);
+                if (typeof window.initAgriSelect2 === 'function') {
+                    window.initAgriSelect2(freshRow);
+                }
+            }
         }
-        
-        let container = $(this).find('.border')[0];
-        if (container) updateCropOptions(container);
+        let section = this.querySelector('.crop-price-section');
+        if (section) {
+            updateCropRowCount(section);
+            updateCropOptions(section);
+        }
+    });
+
+    // Reset Edit Buyer form on modal close (rebuilds clean rows from initial structured JSON)
+    $('[id^="edit_purchase_modal_"]').on('hidden.bs.modal', function () {
+        let form = $(this).find('form')[0];
+        if (!form) return;
+        delete form.dataset.confirmedSubmit;
+        form.reset();
+        if (window.AgriValidate) window.AgriValidate.clear(form);
+
+        $(this).find('select[name="district"], select[name="demand"]').each(function() {
+            let originalValue = $(this).find('option[selected]').val();
+            let fallback = this.options.length ? this.options[0].value : '';
+            $(this).val(originalValue !== undefined ? originalValue : fallback).trigger('change');
+        });
+
+        let rowsContainer = $(this).find('[id^="cropPriceRows_"]')[0];
+        if (rowsContainer) {
+            rowsContainer.innerHTML = '';
+            let initialCrops = [];
+            try {
+                initialCrops = JSON.parse(this.getAttribute('data-initial-crops') || '[]');
+            } catch (e) {
+                initialCrops = [];
+            }
+
+            if (initialCrops.length > 0) {
+                initialCrops.forEach(item => {
+                    let row = createCropRowFromTemplate(item);
+                    if (row) {
+                        rowsContainer.appendChild(row);
+                        if (typeof window.initAgriSelect2 === 'function') {
+                            window.initAgriSelect2(row);
+                        }
+                    }
+                });
+            } else {
+                let row = createCropRowFromTemplate();
+                if (row) {
+                    rowsContainer.appendChild(row);
+                    if (typeof window.initAgriSelect2 === 'function') {
+                        window.initAgriSelect2(row);
+                    }
+                }
+            }
+        }
+
+        let section = this.querySelector('.crop-price-section');
+        if (section) {
+            updateCropRowCount(section);
+            updateCropOptions(section);
+        }
+    });
+
+    $('#delete_crop_confirm_modal').on('hidden.bs.modal', function () {
+        rowToDelete = null;
+        containerToUpdate = null;
     });
 
     $('#confirm_delete_crop_btn').on('click', function() {
         if (rowToDelete) {
+            let section = containerToUpdate;
             rowToDelete.remove();
-            if (containerToUpdate) {
-                updateCropOptions(containerToUpdate);
+            if (section) {
+                updateCropRowCount(section);
+                updateCropOptions(section);
             }
             rowToDelete = null;
             containerToUpdate = null;
@@ -770,10 +1254,10 @@ $(document).ready(function() {
                       </div>
                       <div class="d-flex gap-1 flex-shrink-0">
                         <button type="button"
-                          onclick="quickPriceUpdate(this, {{ terminal.id }}, '{{ c.name }}', -1)"
+                          onclick="quickPriceUpdate(this, {{ terminal.id }}, '{% if c.name %}{{ c.name|escapejs }}{% else %}{{ c|escapejs }}{% endif %}', -1)"
                           style="background:#fee2e2; border:none; border-radius:5px; color:#dc2626; font-size:13px; font-weight:700; line-height:1; width:20px; height:20px; padding:0;">−</button>
                         <button type="button"
-                          onclick="quickPriceUpdate(this, {{ terminal.id }}, '{{ c.name }}', 1)"
+                          onclick="quickPriceUpdate(this, {{ terminal.id }}, '{% if c.name %}{{ c.name|escapejs }}{% else %}{{ c|escapejs }}{% endif %}', 1)"
                           style="background:#dcfce7; border:none; border-radius:5px; color:#16a34a; font-size:13px; font-weight:700; line-height:1; width:20px; height:20px; padding:0;">+</button>
                       </div>
                     </div>
@@ -850,6 +1334,11 @@ $(document).ready(function() {
   {% empty %}
   <div class="col-12 text-center text-muted p-4">No Hub Buyers found.</div>
   {% endfor %}
+  <div class="col-12 text-center text-muted p-5 d-none" id="hubFilterEmptyState">
+    <i class="ri-search-line fs-2 d-block mb-2 opacity-50"></i>
+    <div class="fw-semibold text-dark">No matching buyers found</div>
+    <small>Try adjusting your search keyword, crop filter, or demand level.</small>
+  </div>
 </div>
 </div>
 
@@ -857,9 +1346,9 @@ $(document).ready(function() {
 <div id="priceAnalysisView" style="display: none;">
     <!-- Filter Card -->
     <div class="card mb-2">
-      <div class="card-body d-flex flex-wrap gap-3 align-items-end p-3">
-          <div style="flex: 1; min-width: 150px;">
-              <label class="form-label small text-muted mb-1">Crop</label>
+      <div class="card-body price-analysis-filter-row d-flex flex-wrap gap-3 align-items-end p-3">
+          <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+              <label class="form-label small text-muted mb-1 d-block">Crop</label>
               <select class="form-select text-secondary" id="analysisCrop">
                   <option value="All">All Crops</option>
                   {% for crop in all_crops %}
@@ -867,8 +1356,8 @@ $(document).ready(function() {
                   {% endfor %}
               </select>
           </div>
-          <div style="flex: 1; min-width: 150px;">
-              <label class="form-label small text-muted mb-1">Market</label>
+          <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+              <label class="form-label small text-muted mb-1 d-block">Market</label>
               <select class="form-select text-secondary" id="analysisMarket">
                   <option value="All">All Markets</option>
                   {% for term in terminals %}
@@ -876,15 +1365,15 @@ $(document).ready(function() {
                   {% endfor %}
               </select>
           </div>
-          <div style="flex: 1; min-width: 150px;">
-              <label class="form-label small text-muted mb-1">From Date</label>
+          <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+              <label class="form-label small text-muted mb-1 d-block">From Date</label>
               <input type="date" class="form-control text-secondary" id="analysisFromDate">
           </div>
-          <div style="flex: 1; min-width: 150px;">
-              <label class="form-label small text-muted mb-1">To Date</label>
+          <div class="price-analysis-filter-field" style="flex: 1 1 150px; min-width: 150px;">
+              <label class="form-label small text-muted mb-1 d-block">To Date</label>
               <input type="date" class="form-control text-secondary" id="analysisToDate">
           </div>
-          <div>
+          <div class="price-analysis-filter-action">
               <button type="button" class="btn btn-primary px-4" onclick="loadPriceAnalysisChart()">Go</button>
           </div>
       </div>
@@ -968,32 +1457,45 @@ $(document).ready(function() {
 
 
 
+<template id="cropRowTemplate">
+  {% include "superadmin/market/partials/crop_price_row.html" with all_crops=all_crops units=units %}
+</template>
+
 <!-- Add Purchase Terminal Modal -->
 <div class="modal fade" id="add_purchase_modal" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered modal-lg">
-    <div class="modal-content">
-      <form method="POST" action="{% url 'manage_market' %}" onsubmit="return prepareForm('_add')">
+    <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+      <form method="POST" action="{% url 'manage_market' %}" onsubmit="return handleBuyerFormSubmit(event, this, '_add')">
       {% csrf_token %}
       <input type="hidden" name="action" value="create">
       <input type="hidden" name="custom_crops_json" id="custom_crops_json_add" value="[]">
-      <div class="modal-header">
-        <h5 class="modal-title fw-semibold">Create Buyer / Terminal</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      <div class="modal-header bg-light border-bottom py-3 px-4">
+        <div class="d-flex align-items-center gap-2">
+          <span class="buyer-modal-icon">
+            <i class="ri-store-2-line fs-5"></i>
+          </span>
+          <div>
+            <h5 class="modal-title fw-bold text-dark mb-0">Create Buyer / Terminal</h5>
+            <span class="text-muted" style="font-size: 11.5px;">Add market buyer contact and crop buying prices</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-        <div class="modal-body">
+        <div class="modal-body p-4">
           <div class="row g-3">
             <div class="col-12">
-              <label class="form-label">Buyer / Terminal Name</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">Buyer / Terminal Name</label>
               <input type="text" name="name" class="form-control"
+                     data-allow-digits="true"
                      placeholder="Central Valley Grain Depot" required>
             </div>
             <div class="col-12">
-              <label class="form-label">Terminal Address</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">Terminal Address</label>
               <input type="text" name="address" class="form-control"
                      placeholder="Downtown Commercial Road" required>
             </div>
             <div class="col-md-6">
-              <label class="form-label">District</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">District</label>
               <select name="district" class="form-select select2">
                 {% for city in cities %}
                 <option value="{{ city.name }}">{{ city.name }}</option>
@@ -1007,7 +1509,7 @@ $(document).ready(function() {
               <input type="hidden" name="distance" value="0">
             </div>
             <div class="col-md-6">
-              <label class="form-label">Demand Level</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">Demand Level</label>
               <select name="demand" class="form-select">
                 <option value="High">High Demand</option>
                 <option value="Medium">Medium Demand</option>
@@ -1015,75 +1517,40 @@ $(document).ready(function() {
               </select>
             </div>
             <div class="col-md-6">
-              <label class="form-label">Manager Name</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">Manager Name</label>
               <input type="text" name="manager" class="form-control"
                      placeholder="Sanjay Sharma" required>
             </div>
             <div class="col-md-6">
-              <label class="form-label">Phone</label>
-              <input type="text" name="phone" class="form-control"
+              <label class="form-label small fw-semibold text-secondary mb-1">Phone</label>
+              <input type="tel" name="phone" class="form-control"
                      placeholder="+91 9876543210" required>
             </div>
             <div class="col-12">
-              <div class="border rounded p-3 bg-white shadow-sm mt-2">
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <label class="form-label fw-semibold mb-0" style="color: #4b5563;">Crop Price Details</label>
-                    <button type="button" class="btn btn-success btn-sm px-3" style="background-color: #4ade80; border: none; font-weight: 600;" onclick="addCropRow(this)">+ Add Crop</button>
+              <div class="crop-price-section mt-1">
+                <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                  <div class="d-flex align-items-center gap-2">
+                    <span class="fw-semibold text-dark" style="font-size: 13.5px;">Crop Price Details</span>
+                    <span class="badge bg-success-subtle text-success rounded-pill crop-count-badge" style="font-size: 11px;">1 Crop</span>
+                  </div>
+                  <button type="button" class="btn btn-sm crop-add-btn d-inline-flex align-items-center gap-1" onclick="addCropRow(this)">
+                    <i class="ri-add-line"></i> Add Crop
+                  </button>
                 </div>
                 <div id="cropPriceRows">
-                    <div class="row g-2 align-items-end mb-2 crop-price-row">
-                        <div class="col-md-4">
-                            <label class="form-label small text-muted mb-1">Crop</label>
-                            <div class="input-group crop-select-group">
-                                <select class="form-select text-secondary" name="crop_name[]">
-                                    <option value="">-- Select Crop --</option>
-                                    {% for crop in all_crops %}
-                                    <option value="{{ crop.name }}">{{ crop.name }}</option>
-                                    {% endfor %}
-                                </select>
-                                <button type="button" class="btn btn-warning text-white px-2" style="background-color: #f69c55; border-color: #f69c55;" onclick="toggleInlineCrop(this)" title="Quick Add Crop"><i class="ri-add-line"></i></button>
-                            </div>
-                            <div class="input-group crop-add-group" style="display: none;">
-                                <input type="text" class="form-control text-secondary new-crop-input" placeholder="New Crop Name">
-                                <button type="button" class="btn btn-success px-2" onclick="saveInlineCrop(this)" title="Save"><i class="ri-check-line"></i></button>
-                                <button type="button" class="btn btn-secondary px-2" onclick="toggleInlineCrop(this)" title="Cancel"><i class="ri-close-line"></i></button>
-                            </div>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label small text-muted mb-1">Price (₹)</label>
-                            <input type="text" class="form-control" name="crop_price[]" placeholder="Enter Price">
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label small text-muted mb-1">Unit</label>
-                            <div class="input-group unit-select-group">
-                                <select class="form-select text-secondary" name="crop_unit[]">
-                                    <option value="">-- Select Unit --</option>
-                                    {% for u in units %}
-                                    <option value="{{ u.name }}" {% if u.name == 'Quintal' %}selected{% endif %}>{{ u.name }}</option>
-                                    {% empty %}
-                                    <option value="Quintal" selected>Quintal</option>
-                                    <option value="Kg">Kg</option>
-                                    <option value="Ton">Ton</option>
-                                    <option value="Bag">Bag</option>
-                                    {% endfor %}
-                                </select>
-                                <button type="button" class="btn btn-warning text-white px-2" style="background-color: #f69c55; border-color: #f69c55;" onclick="openQuickUnitModal(this)" title="Quick Add Unit"><i class="ri-add-line"></i></button>
-                            </div>
-                        </div>
-                        <div class="col-md-2">
-                            <button type="button" class="btn btn-danger w-100" style="background-color: #ff5b5b; border: none;" onclick="removeCropRow(this)">
-                                <i class="ri-delete-bin-line"></i>
-                            </button>
-                        </div>
-                    </div>
+                  {% include "superadmin/market/partials/crop_price_row.html" with all_crops=all_crops units=units %}
+                </div>
+                <div class="crop-empty-state text-center text-muted small d-none">
+                  <i class="ri-plant-line d-block fs-5 mb-1 opacity-50"></i>
+                  No crops added yet. Click <strong>+ Add Crop</strong> to add pricing details.
                 </div>
               </div>
             </div>
           </div>
         </div>
         <!-- Footer -->
-        <div class="modal-footer bg-white border-0 pt-0">
-          <button type="button" class="btn btn-light fw-semibold px-4" style="background-color: #e2e8f0; border: none;" data-bs-dismiss="modal">Cancel</button>
+        <div class="modal-footer bg-light border-top py-3 px-4">
+          <button type="button" class="btn btn-light fw-semibold px-4" data-bs-dismiss="modal">Cancel</button>
           <button type="submit" class="btn btn-warning text-white fw-semibold px-4" style="background-color: #f69c55; border: none;">
             <i class="ri-check-line me-1"></i> Save Buyer
           </button>
@@ -1095,31 +1562,39 @@ $(document).ready(function() {
 
 {% for terminal in terminals %}
 <!-- Edit Purchase Terminal Modal -->
-<div class="modal fade" id="edit_purchase_modal_{{ terminal.id }}" tabindex="-1">
+<div class="modal fade" id="edit_purchase_modal_{{ terminal.id }}" tabindex="-1" data-initial-crops="{{ terminal.initial_crops_json }}">
   <div class="modal-dialog modal-dialog-centered modal-lg">
-    <div class="modal-content">
-      <form method="POST" action="{% url 'manage_market' %}" onsubmit="return prepareForm('_{{ terminal.id }}')">
+    <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+      <form method="POST" action="{% url 'manage_market' %}" onsubmit="return handleBuyerFormSubmit(event, this, '_{{ terminal.id }}')">
       {% csrf_token %}
       <input type="hidden" name="action" value="update">
       <input type="hidden" name="terminal_id" value="{{ terminal.id }}">
       <input type="hidden" name="custom_crops_json" id="custom_crops_json_{{ terminal.id }}" value="[]">
-      
-      <div class="modal-header">
-        <h5 class="modal-title fw-semibold">Edit Buyer / Terminal</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+
+      <div class="modal-header bg-light border-bottom py-3 px-4">
+        <div class="d-flex align-items-center gap-2">
+          <span class="buyer-modal-icon">
+            <i class="ri-store-2-line fs-5"></i>
+          </span>
+          <div>
+            <h5 class="modal-title fw-bold text-dark mb-0">Edit Buyer / Terminal</h5>
+            <span class="text-muted" style="font-size: 11.5px;">Update market buyer profile and crop pricing</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-        <div class="modal-body">
+        <div class="modal-body p-4">
           <div class="row g-3">
             <div class="col-12">
-              <label class="form-label">Buyer / Terminal Name</label>
-              <input type="text" name="name" class="form-control" value="{{ terminal.name }}" required>
+              <label class="form-label small fw-semibold text-secondary mb-1">Buyer / Terminal Name</label>
+              <input type="text" name="name" class="form-control" data-allow-digits="true" value="{{ terminal.name }}" required>
             </div>
             <div class="col-12">
-              <label class="form-label">Terminal Address</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">Terminal Address</label>
               <input type="text" name="address" class="form-control" value="{{ terminal.location }}" required>
             </div>
             <div class="col-md-6">
-              <label class="form-label">District</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">District</label>
               <select name="district" class="form-select select2">
                 {% for city in cities %}
                 <option value="{{ city.name }}" {% if terminal.district == city.name %}selected{% endif %}>{{ city.name }}</option>
@@ -1129,11 +1604,14 @@ $(document).ready(function() {
                 <option value="Coimbatore" {% if terminal.district == "Coimbatore" %}selected{% endif %}>Coimbatore</option>
                 <option value="Madurai" {% if terminal.district == "Madurai" %}selected{% endif %}>Madurai</option>
                 {% endfor %}
+                {% if terminal.extra_district %}
+                <option value="{{ terminal.extra_district }}" selected>{{ terminal.extra_district }}</option>
+                {% endif %}
               </select>
               <input type="hidden" name="distance" value="0">
             </div>
             <div class="col-md-6">
-              <label class="form-label">Demand Level</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">Demand Level</label>
               <select name="demand" class="form-select">
                 <option value="High" {% if terminal.demand_level == 'High' %}selected{% endif %}>High Demand</option>
                 <option value="Medium" {% if terminal.demand_level == 'Medium' %}selected{% endif %}>Medium Demand</option>
@@ -1141,122 +1619,43 @@ $(document).ready(function() {
               </select>
             </div>
             <div class="col-md-6">
-              <label class="form-label">Manager Name</label>
+              <label class="form-label small fw-semibold text-secondary mb-1">Manager Name</label>
               <input type="text" name="manager" class="form-control" value="{{ terminal.contact_person|default:'' }}" required>
             </div>
             <div class="col-md-6">
-              <label class="form-label">Phone</label>
-              <input type="text" name="phone" class="form-control" value="{{ terminal.contact_phone|default:'' }}" required>
+              <label class="form-label small fw-semibold text-secondary mb-1">Phone</label>
+              <input type="tel" name="phone" class="form-control" value="{{ terminal.contact_phone|default:'' }}" required>
             </div>
             <div class="col-12">
-              <div class="border rounded p-3 bg-white shadow-sm mt-2">
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <label class="form-label fw-semibold mb-0" style="color: #4b5563;">Crop Price Details</label>
-                    <button type="button" class="btn btn-success btn-sm px-3" style="background-color: #4ade80; border: none; font-weight: 600;" onclick="addCropRow(this)">+ Add Crop</button>
+              <div class="crop-price-section mt-1">
+                <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                  <div class="d-flex align-items-center gap-2">
+                    <span class="fw-semibold text-dark" style="font-size: 13.5px;">Crop Price Details</span>
+                    <span class="badge bg-success-subtle text-success rounded-pill crop-count-badge" style="font-size: 11px;">1 Crop</span>
+                  </div>
+                  <button type="button" class="btn btn-sm crop-add-btn d-inline-flex align-items-center gap-1" onclick="addCropRow(this)">
+                    <i class="ri-add-line"></i> Add Crop
+                  </button>
                 </div>
                 <div id="cropPriceRows_{{ terminal.id }}">
-                    {% for c in terminal.available_crops %}
-                    <div class="row g-2 align-items-end mb-2 crop-price-row">
-                        <div class="col-md-4">
-                            <label class="form-label small text-muted mb-1">Crop</label>
-                            <div class="input-group crop-select-group">
-                                <select class="form-select text-secondary" name="crop_name[]">
-                                    <option value="">-- Select Crop --</option>
-                                    {% for crop in all_crops %}
-                                    <option value="{{ crop.name }}" {% if c.name == crop.name or c == crop.name %}selected{% endif %}>{{ crop.name }}</option>
-                                    {% endfor %}
-                                </select>
-                                <button type="button" class="btn btn-warning text-white px-2" style="background-color: #f69c55; border-color: #f69c55;" onclick="toggleInlineCrop(this)" title="Quick Add Crop"><i class="ri-add-line"></i></button>
-                            </div>
-                            <div class="input-group crop-add-group" style="display: none;">
-                                <input type="text" class="form-control text-secondary new-crop-input" placeholder="New Crop Name">
-                                <button type="button" class="btn btn-success px-2" onclick="saveInlineCrop(this)" title="Save"><i class="ri-check-line"></i></button>
-                                <button type="button" class="btn btn-secondary px-2" onclick="toggleInlineCrop(this)" title="Cancel"><i class="ri-close-line"></i></button>
-                            </div>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label small text-muted mb-1">Price (₹)</label>
-                            <input type="text" class="form-control" name="crop_price[]" placeholder="Enter Price" value="{{ c.price|default:'' }}">
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label small text-muted mb-1">Unit</label>
-                            <div class="input-group unit-select-group">
-                                <select class="form-select text-secondary" name="crop_unit[]">
-                                    <option value="">-- Select Unit --</option>
-                                    {% for u in units %}
-                                    <option value="{{ u.name }}" {% if c.unit == u.name or not c.unit and u.name == 'Quintal' %}selected{% endif %}>{{ u.name }}</option>
-                                    {% empty %}
-                                    <option value="Quintal" {% if c.unit == 'Quintal' or not c.unit %}selected{% endif %}>Quintal</option>
-                                    <option value="Kg" {% if c.unit == 'Kg' %}selected{% endif %}>Kg</option>
-                                    <option value="Ton" {% if c.unit == 'Ton' %}selected{% endif %}>Ton</option>
-                                    <option value="Bag" {% if c.unit == 'Bag' %}selected{% endif %}>Bag</option>
-                                    {% endfor %}
-                                </select>
-                                <button type="button" class="btn btn-warning text-white px-2" style="background-color: #f69c55; border-color: #f69c55;" onclick="openQuickUnitModal(this)" title="Quick Add Unit"><i class="ri-add-line"></i></button>
-                            </div>
-                        </div>
-                        <div class="col-md-2">
-                            <button type="button" class="btn btn-danger w-100" style="background-color: #ff5b5b; border: none;" onclick="removeCropRow(this)">
-                                <i class="ri-delete-bin-line"></i>
-                            </button>
-                        </div>
-                    </div>
-                    {% empty %}
-                    <div class="row g-2 align-items-end mb-2 crop-price-row">
-                        <div class="col-md-4">
-                            <label class="form-label small text-muted mb-1">Crop</label>
-                            <div class="input-group crop-select-group">
-                                <select class="form-select text-secondary" name="crop_name[]">
-                                    <option value="">-- Select Crop --</option>
-                                    {% for crop in all_crops %}
-                                    <option value="{{ crop.name }}">{{ crop.name }}</option>
-                                    {% endfor %}
-                                </select>
-                                <button type="button" class="btn btn-warning text-white px-2" style="background-color: #f69c55; border-color: #f69c55;" onclick="toggleInlineCrop(this)" title="Quick Add Crop"><i class="ri-add-line"></i></button>
-                            </div>
-                            <div class="input-group crop-add-group" style="display: none;">
-                                <input type="text" class="form-control text-secondary new-crop-input" placeholder="New Crop Name">
-                                <button type="button" class="btn btn-success px-2" onclick="saveInlineCrop(this)" title="Save"><i class="ri-check-line"></i></button>
-                                <button type="button" class="btn btn-secondary px-2" onclick="toggleInlineCrop(this)" title="Cancel"><i class="ri-close-line"></i></button>
-                            </div>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label small text-muted mb-1">Price (₹)</label>
-                            <input type="text" class="form-control" name="crop_price[]" placeholder="Enter Price">
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label small text-muted mb-1">Unit</label>
-                            <div class="input-group unit-select-group">
-                                <select class="form-select text-secondary" name="crop_unit[]">
-                                    <option value="">-- Select Unit --</option>
-                                    {% for u in units %}
-                                    <option value="{{ u.name }}" {% if u.name == 'Quintal' %}selected{% endif %}>{{ u.name }}</option>
-                                    {% empty %}
-                                    <option value="Quintal" selected>Quintal</option>
-                                    <option value="Kg">Kg</option>
-                                    <option value="Ton">Ton</option>
-                                    <option value="Bag">Bag</option>
-                                    {% endfor %}
-                                </select>
-                                <button type="button" class="btn btn-warning text-white px-2" style="background-color: #f69c55; border-color: #f69c55;" onclick="openQuickUnitModal(this)" title="Quick Add Unit"><i class="ri-add-line"></i></button>
-                            </div>
-                        </div>
-                        <div class="col-md-2">
-                            <button type="button" class="btn btn-danger w-100" style="background-color: #ff5b5b; border: none;" onclick="removeCropRow(this)">
-                                <i class="ri-delete-bin-line"></i>
-                            </button>
-                        </div>
-                    </div>
-                    {% endfor %}
+                  {% for c in terminal.available_crops %}
+                    {% include "superadmin/market/partials/crop_price_row.html" with all_crops=all_crops units=units row_crop=c extra_crop_names=terminal.extra_crop_names extra_unit_names=terminal.extra_unit_names %}
+                  {% empty %}
+                    {% include "superadmin/market/partials/crop_price_row.html" with all_crops=all_crops units=units %}
+                  {% endfor %}
+                </div>
+                <div class="crop-empty-state text-center text-muted small d-none">
+                  <i class="ri-plant-line d-block fs-5 mb-1 opacity-50"></i>
+                  No crops added yet. Click <strong>+ Add Crop</strong> to add pricing details.
                 </div>
               </div>
             </div>
           </div>
         </div>
         <!-- Footer -->
-        <div class="modal-footer">
-          <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">
+        <div class="modal-footer bg-light border-top py-3 px-4">
+          <button type="button" class="btn btn-light fw-semibold px-4" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-warning text-white fw-semibold px-4" style="background-color: #f69c55; border: none;">
             <i class="ri-check-line me-1"></i> Update Buyer
           </button>
         </div>
@@ -1344,19 +1743,19 @@ $(document).ready(function() {
 </div>
 
 <!-- Delete Crop Confirmation Modal -->
-<div class="modal fade" id="delete_crop_confirm_modal" tabindex="-1">
+<div class="modal fade" id="delete_crop_confirm_modal" tabindex="-1" aria-hidden="true" data-bs-backdrop="false" style="background-color: rgba(15, 23, 42, 0.55); backdrop-filter: blur(2px);">
   <div class="modal-dialog modal-dialog-centered modal-sm">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title text-danger">Confirm Delete</h5>
+    <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+      <div class="modal-header border-bottom py-2.5 px-3 bg-light">
+        <h6 class="modal-title text-danger fw-bold mb-0">Confirm Delete</h6>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
-      <div class="modal-body text-center">
-        <p class="mb-0">Are you sure you want to delete this crop?</p>
+      <div class="modal-body text-center py-3">
+        <p class="mb-0 small">Are you sure you want to remove this crop row?</p>
       </div>
-      <div class="modal-footer justify-content-center">
-        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-        <button type="button" class="btn btn-danger" id="confirm_delete_crop_btn">Yes, Delete</button>
+      <div class="modal-footer justify-content-center border-top py-2.5 bg-light">
+        <button type="button" class="btn btn-sm btn-light px-3" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-sm btn-danger px-3" id="confirm_delete_crop_btn">Yes, Remove</button>
       </div>
     </div>
   </div>
@@ -1419,7 +1818,10 @@ $(document).ready(function() {
                   document.getElementById('statLowestPrice').innerText = '₹0';
                   document.getElementById('statAvgPrice').innerText = '₹0';
                   document.getElementById('priceHistoryTableBody').innerHTML = '<tr><td colspan="4" class="text-center text-muted">No price history available</td></tr>';
-                  if (priceAnalysisChart) { priceAnalysisChart.destroy(); }
+                  if (priceAnalysisChart) {
+                      priceAnalysisChart.destroy();
+                      priceAnalysisChart = null;
+                  }
                   return;
               }
               
@@ -1547,6 +1949,7 @@ $(document).ready(function() {
                   document.body.style.overflow = 'hidden';
                   document.body.style.paddingRight = '';
               }
+              window.activeMarketUnitTriggerSelect = null;
           });
       }
   });
@@ -1554,11 +1957,17 @@ $(document).ready(function() {
   function openQuickUnitModal(btn) {
       if (btn) {
           activeUnitTriggerSelect = btn.closest('.unit-select-group')?.querySelector('select[name="crop_unit[]"]') || null;
+          window.activeMarketUnitTriggerSelect = activeUnitTriggerSelect;
       }
       var modalEl = document.getElementById('quick_add_unit_modal');
       if (!modalEl) return;
       var input = document.getElementById('quick_unit_input');
-      if (input) input.value = '';
+      if (input) {
+          input.value = '';
+          if (window.AgriOTQuickAdd && typeof window.AgriOTQuickAdd.resetInputState === 'function') {
+              window.AgriOTQuickAdd.resetInputState(input);
+          }
+      }
       renderQuickUnitList();
       var inst = bootstrap.Modal.getOrCreateInstance(modalEl);
       inst.show();
@@ -1568,7 +1977,8 @@ $(document).ready(function() {
   function renderQuickUnitList() {
       var container = document.getElementById('quick_unit_items_list');
       var badge = document.getElementById('quick_unit_count_badge');
-      var anySelect = document.querySelector('select[name="crop_unit[]"]');
+      var tpl = document.getElementById('cropRowTemplate');
+      var anySelect = (tpl && tpl.content.querySelector('select[name="crop_unit[]"]')) || document.querySelector('select[name="crop_unit[]"]');
       if (!container || !anySelect) return;
       container.innerHTML = '';
       var count = 0;
@@ -1578,23 +1988,52 @@ $(document).ready(function() {
           if (!opt.value || seen.has(opt.value.toLowerCase())) continue;
           seen.add(opt.value.toLowerCase());
           count++;
-          var valEscaped = opt.value.replace(/'/g, "\\'");
+          var unitName = opt.value;
           var itemDiv = document.createElement('div');
           itemDiv.className = 'd-flex justify-content-between align-items-center py-2 px-3 rounded-3 mb-1.5 quick-item-row';
-          itemDiv.innerHTML = `
-              <div class="d-flex align-items-center gap-2 text-truncate me-2">
-                  <span class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning flex-shrink-0" style="width: 22px; height: 22px; font-size: 11px;">
-                      <i class="ri-bookmark-3-fill"></i>
-                  </span>
-                  <span class="small fw-semibold text-dark text-truncate">${opt.text}</span>
-              </div>
-              <button type="button" class="btn btn-sm p-0 d-flex align-items-center justify-content-center delete-item-btn"
-                      style="width: 26px; height: 26px; border-radius: 6px; flex-shrink: 0;"
-                      onclick="deleteQuickUnit('${valEscaped}')"
-                      title="Delete ${opt.text}">
-                  <i class="ri-delete-bin-line" style="font-size: 14px;"></i>
-              </button>
-          `;
+
+          var leftDiv = document.createElement('div');
+          leftDiv.className = 'd-flex align-items-center gap-2 text-truncate me-2 flex-grow-1';
+          leftDiv.style.cursor = 'pointer';
+          leftDiv.title = 'Click to select ' + opt.text;
+          leftDiv.addEventListener('click', (function(u) {
+              return function() {
+                  if (window.AgriOTQuickAdd && typeof window.AgriOTQuickAdd.hideDropdown === 'function') {
+                      window.AgriOTQuickAdd.hideDropdown();
+                  }
+                  if (activeUnitTriggerSelect) {
+                      activeUnitTriggerSelect.value = u;
+                      if (window.jQuery) $(activeUnitTriggerSelect).trigger('change');
+                      if (window.AgriValidate) window.AgriValidate.clearError(activeUnitTriggerSelect);
+                  }
+                  var modalEl = document.getElementById('quick_add_unit_modal');
+                  var inst = modalEl ? bootstrap.Modal.getInstance(modalEl) : null;
+                  if (inst) inst.hide();
+                  notifyMarket('Unit "' + u + '" selected!', 'success');
+              };
+          })(unitName));
+          var iconWrap = document.createElement('span');
+          iconWrap.className = 'd-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning flex-shrink-0';
+          iconWrap.style.cssText = 'width: 22px; height: 22px; font-size: 11px;';
+          iconWrap.innerHTML = '<i class="ri-bookmark-3-fill"></i>';
+          var labelSpan = document.createElement('span');
+          labelSpan.className = 'small fw-semibold text-dark text-truncate';
+          labelSpan.textContent = opt.text;
+          leftDiv.appendChild(iconWrap);
+          leftDiv.appendChild(labelSpan);
+
+          var delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-sm p-0 d-flex align-items-center justify-content-center delete-item-btn';
+          delBtn.style.cssText = 'width: 26px; height: 26px; border-radius: 6px; flex-shrink: 0;';
+          delBtn.title = 'Delete ' + opt.text;
+          delBtn.innerHTML = '<i class="ri-delete-bin-line" style="font-size: 14px;"></i>';
+          delBtn.addEventListener('click', (function(u) {
+              return function() { deleteQuickUnit(u); };
+          })(unitName));
+
+          itemDiv.appendChild(leftDiv);
+          itemDiv.appendChild(delBtn);
           container.appendChild(itemDiv);
       }
       if (badge) badge.innerText = count + ' Total';
@@ -1612,7 +2051,7 @@ $(document).ready(function() {
       var input = document.getElementById('quick_unit_input');
       var name = (input ? input.value : '').trim();
       if (!name) {
-          alert('Please enter a unit name');
+          notifyMarket('Please enter a unit name.', 'warning');
           if (input) input.focus();
           return;
       }
@@ -1634,25 +2073,32 @@ $(document).ready(function() {
       .then(data => {
           if (submitBtn) submitBtn.disabled = false;
           if (data.success) {
-              if (input) input.value = '';
+              if (input) {
+                  input.value = '';
+                  if (window.AgriOTQuickAdd && typeof window.AgriOTQuickAdd.resetInputState === 'function') {
+                      window.AgriOTQuickAdd.resetInputState(input);
+                  }
+              }
+              if (window.AgriOTQuickAdd && typeof window.AgriOTQuickAdd.invalidateCache === 'function') {
+                  window.AgriOTQuickAdd.invalidateCache('unit');
+                  window.AgriOTQuickAdd.invalidateCache('wage_unit');
+              }
               document.querySelectorAll('select[name="crop_unit[]"]').forEach(function(sel) {
-                  var exists = false;
-                  for (var i = 0; i < sel.options.length; i++) {
-                      if (sel.options[i].value.toLowerCase() === data.name.toLowerCase()) {
-                          exists = true;
-                          break;
-                      }
-                  }
-                  if (!exists) {
-                      var opt = document.createElement('option');
-                      opt.value = data.name;
-                      opt.textContent = data.name;
-                      sel.appendChild(opt);
-                  }
+                  ensureSelectOption(sel, data.name, data.name);
               });
+              var tpl = document.getElementById('cropRowTemplate');
+              if (tpl) {
+                  ensureSelectOption(tpl.content.querySelector('select[name="crop_unit[]"]'), data.name, data.name);
+              }
 
               if (activeUnitTriggerSelect) {
                   activeUnitTriggerSelect.value = data.name;
+                  if (window.jQuery) {
+                      $(activeUnitTriggerSelect).trigger('change');
+                  }
+                  if (window.AgriValidate) {
+                      window.AgriValidate.clearError(activeUnitTriggerSelect);
+                  }
               }
 
               renderQuickUnitList();
@@ -1661,14 +2107,15 @@ $(document).ready(function() {
                   var inst = bootstrap.Modal.getInstance(modalEl);
                   if (inst) inst.hide();
               }
+              notifyMarket(`Unit "${data.name}" added successfully!`, 'success');
           } else {
-              alert(data.error || 'Failed to add unit');
+              notifyMarket(data.error || 'Failed to add unit.', 'error');
           }
       })
       .catch(err => {
           if (submitBtn) submitBtn.disabled = false;
           console.error(err);
-          alert('An error occurred while adding unit');
+          notifyMarket('An error occurred while adding unit.', 'error');
       });
   }
 
@@ -1688,22 +2135,35 @@ $(document).ready(function() {
       .then(r => r.json())
       .then(data => {
           if (data.success) {
-              document.querySelectorAll('select[name="crop_unit[]"]').forEach(function(sel) {
-                  for (var i = 0; i < sel.options.length; i++) {
-                      if (sel.options[i].value.toLowerCase() === name.toLowerCase()) {
-                          sel.remove(i);
-                          break;
-                      }
+              if (window.AgriOTQuickAdd) {
+                  if (typeof window.AgriOTQuickAdd.invalidateCache === 'function') {
+                      window.AgriOTQuickAdd.invalidateCache('unit');
+                      window.AgriOTQuickAdd.invalidateCache('wage_unit');
                   }
+                  if (typeof window.AgriOTQuickAdd.hideDropdown === 'function') {
+                      window.AgriOTQuickAdd.hideDropdown();
+                  }
+              }
+              document.querySelectorAll('select[name="crop_unit[]"]').forEach(function(sel) {
+                  removeSelectOption(sel, name);
               });
+              var tpl = document.getElementById('cropRowTemplate');
+              if (tpl) {
+                  removeSelectOption(tpl.content.querySelector('select[name="crop_unit[]"]'), name);
+              }
               renderQuickUnitList();
+              notifyMarket(`Unit "${name}" deleted.`, 'success');
           } else {
-              alert(data.error || 'Failed to delete unit');
+              if (typeof window.showQuickDeleteError === 'function') {
+                  window.showQuickDeleteError(data.error || 'Failed to delete unit.');
+              } else {
+                  notifyMarket(data.error || 'Failed to delete unit.', 'error');
+              }
           }
       })
       .catch(err => {
           console.error(err);
-          alert('An error occurred while deleting unit');
+          notifyMarket('An error occurred while deleting unit.', 'error');
       });
   }
 </script>

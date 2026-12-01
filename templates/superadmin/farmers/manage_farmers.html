@@ -203,7 +203,7 @@ $(document).ready(function () {
                 $this.select2('destroy');
             }
             $this.select2({
-                dropdownParent: $modal,
+                dropdownParent: $this.closest('.modal-content'),
                 width: '100%',
                 minimumResultsForSearch: 0,
                 placeholder: $this.find('option[value=""]').first().text() || 'Select an option'
@@ -305,9 +305,11 @@ $(document).on('change', '.farmer-status-toggle', function () {
                 {% trans "Farmers" %}
             </h4>
         </div>
+        {% if can_create_farmer %}
         <a href="#" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#add_farmer_modal">
             <i class="ri-add-line"></i> Add Farmer
         </a>
+        {% endif %}
     </div>
 </div>
 
@@ -472,6 +474,7 @@ $(document).on('change', '.farmer-status-toggle', function () {
 </div>
 
 
+{% if can_create_farmer %}
 <!-- Add Farmer Modal -->
 <div class="modal fade" id="add_farmer_modal" data-bs-keyboard="false" tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-focus="false">
   <div class="modal-dialog modal-dialog-centered modal-md">
@@ -565,6 +568,7 @@ $(document).on('change', '.farmer-status-toggle', function () {
 </div>
 
 
+{% endif %}
 <!-- Update Farmer Modal -->
 {% for farmer in farmers %}
 <div class="modal fade" id="edit_farmer_modal_{{ farmer.id }}" data-bs-keyboard="false" tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-focus="false">
@@ -1059,7 +1063,7 @@ function refreshSelect2($el) {
     if ($el.data('select2')) {
         $el.select2('destroy');
     }
-    var $modal = $el.closest('.modal');
+    var $modal = $el.closest('.modal-content');
     $el.select2({
         dropdownParent: $modal.length ? $modal : $el.parent(),
         width: '100%',

@@ -35,7 +35,23 @@ DEBUG = os.environ.get("DEBUG", 'True').lower() in ['true', 'yes', '1']
 
 
 # https://docs.djangoproject.com/en/dev/ref/settings/#allowed-hosts
-ALLOWED_HOSTS = ["localhost", "dev.agriotwifarm.com", "0.0.0.0", "127.0.0.1", "192.168.30.128", "*", "agriotdev.elysiumproduct.com"]
+allowed_hosts_env = os.environ.get("ALLOWED_HOSTS")
+default_allowed_hosts = [
+    "localhost",
+    "127.0.0.1",
+    "0.0.0.0",
+    "testserver",
+    "192.168.30.132",
+    "192.168.30.128",
+    "agriotdev.elysiumproduct.com",
+    ".elysiumproduct.com",
+    "dev.agriotwifarm.com",
+    ".agriotwifarm.com",
+]
+if allowed_hosts_env:
+    ALLOWED_HOSTS = list(set(default_allowed_hosts + [h.strip() for h in allowed_hosts_env.split(",") if h.strip()]))
+else:
+    ALLOWED_HOSTS = default_allowed_hosts
 
 # Current DJANGO_ENVIRONMENT
 ENVIRONMENT = os.environ.get("DJANGO_ENVIRONMENT", default="local")
@@ -66,7 +82,6 @@ MIDDLEWARE = [
 
     "web_project.language_middleware.DefaultLanguageMiddleware",
     "django.middleware.common.CommonMiddleware",
-    "config.fix_origin.DedupeOriginMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
@@ -94,6 +109,8 @@ TEMPLATES = [
                 "config.context_processors.environment",
                 'config.context_processors.menu_data',
                 'config.context_processors.notifications_data',
+                'config.context_processors.farmer_subscription_context',
+                'config.context_processors.workspace_context',
             ],
             "libraries": {
                 "theme": "web_project.template_tags.theme",
@@ -176,6 +193,7 @@ STATIC_URL = "/static/"
 
 STATICFILES_DIRS = [
     BASE_DIR / "src/assets",
+    BASE_DIR / "static",
 ]
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
@@ -218,20 +236,37 @@ LOGOUT_REDIRECT_URL = "/login/"
 # ------------------------------------------------------------------------------
 
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
-SESSION_COOKIE_SECURE = False
+SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "False").lower() in ["true", "1"] or ENVIRONMENT == "production"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 
-SESSION_COOKIE_AGE = 31536000  # 1 year in seconds
+SESSION_COOKIE_AGE = int(os.environ.get("SESSION_COOKIE_AGE", 86400))  # 24 hours default instead of 1 year
 
-CSRF_TRUSTED_ORIGINS = [
+# Reverse Proxy & SSL Headers (Required for Nginx / Cloudflare / HTTPS proxies)
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
+USE_X_FORWARDED_PORT = True
+
+csrf_trusted_env = os.environ.get("CSRF_TRUSTED_ORIGINS")
+default_trusted_origins = [
     "http://localhost:5050",
     "http://192.168.30.128:8001",
     "http://192.168.30.128",
     "http://127.0.0.1:8001",
     "http://localhost:8001",
     "https://agriotdev.elysiumproduct.com",
+    "http://agriotdev.elysiumproduct.com",
+    "https://*.elysiumproduct.com",
+    "http://*.elysiumproduct.com",
+    "https://dev.agriotwifarm.com",
+    "http://dev.agriotwifarm.com",
+    "https://*.agriotwifarm.com",
+    "http://*.agriotwifarm.com",
 ]
+if csrf_trusted_env:
+    CSRF_TRUSTED_ORIGINS = list(set(default_trusted_origins + [o.strip() for o in csrf_trusted_env.split(",") if o.strip()]))
+else:
+    CSRF_TRUSTED_ORIGINS = default_trusted_origins
 
 
 # Your stuff...
@@ -241,6 +276,17 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'apps.farmer.authentication.MobileJWTAuthentication',
     ],
+    'DEFAULT_PERMISSION_CLASSES': [
+        'rest_framework.permissions.IsAuthenticated',
+    ],
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle'
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '120/minute',
+        'user': '600/minute'
+    }
 }
 
 SWAGGER_SETTINGS = {
@@ -260,7 +306,9 @@ from datetime import timedelta
 
 SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('', 'Bearer',),
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=365),
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=2),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
 }
 
 

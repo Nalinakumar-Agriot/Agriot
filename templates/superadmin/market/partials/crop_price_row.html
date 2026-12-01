@@ -1,0 +1,65 @@
+<div class="crop-price-row">
+  <div class="crop-price-grid">
+    <div class="crop-field-col">
+      <label class="form-label small fw-medium text-muted mb-1">Crop</label>
+      <div class="input-group crop-select-group">
+        <select class="form-select text-secondary" name="crop_name[]">
+          <option value="">Select Crop</option>
+          {% for crop in all_crops %}
+          <option value="{{ crop.name }}" {% if row_crop %}{% if row_crop.name == crop.name or row_crop == crop.name %}selected{% endif %}{% endif %}>{{ crop.name }}</option>
+          {% endfor %}
+          {% for extra_c in extra_crop_names %}
+          <option value="{{ extra_c }}" {% if row_crop %}{% if row_crop.name == extra_c or row_crop == extra_c %}selected{% endif %}{% endif %}>{{ extra_c }}</option>
+          {% endfor %}
+        </select>
+        <button type="button" class="btn crop-quick-btn px-2" onclick="toggleInlineCrop(this)" title="Quick Add New Crop">
+          <i class="ri-add-line"></i>
+        </button>
+      </div>
+      <div class="input-group crop-add-group d-none">
+        <input type="text" class="form-control new-crop-input" placeholder="New Crop Name" onkeydown="handleInlineCropKeydown(event, this)">
+        <button type="button" class="btn btn-success px-2 save-inline-crop-btn" onclick="saveInlineCrop(this)" title="Save Crop">
+          <i class="ri-check-line"></i>
+        </button>
+        <button type="button" class="btn btn-outline-secondary px-2" onclick="toggleInlineCrop(this, 'select')" title="Cancel">
+          <i class="ri-close-line"></i>
+        </button>
+      </div>
+    </div>
+    <div>
+      <label class="form-label small fw-medium text-muted mb-1">Price (₹)</label>
+      <div class="input-group">
+        <span class="input-group-text bg-light text-muted px-2 fw-semibold">₹</span>
+        <input type="number" step="0.01" min="0" class="form-control" name="crop_price[]" placeholder="0.00" value="{% if row_crop %}{{ row_crop.price|default_if_none:'' }}{% endif %}">
+      </div>
+    </div>
+    <div>
+      <label class="form-label small fw-medium text-muted mb-1">Unit</label>
+      <div class="input-group unit-select-group">
+        <select class="form-select text-secondary" name="crop_unit[]">
+          <option value="">Select Unit</option>
+          {% for u in units %}
+          <option value="{{ u.name }}" {% if row_crop %}{% if row_crop.unit == u.name or not row_crop.unit and u.name == 'Quintal' %}selected{% endif %}{% elif u.name == 'Quintal' %}selected{% endif %}>{{ u.name }}</option>
+          {% empty %}
+          <option value="Quintal" {% if not row_crop or row_crop.unit == 'Quintal' or not row_crop.unit %}selected{% endif %}>Quintal</option>
+          <option value="Kg" {% if row_crop and row_crop.unit == 'Kg' %}selected{% endif %}>Kg</option>
+          <option value="Ton" {% if row_crop and row_crop.unit == 'Ton' %}selected{% endif %}>Ton</option>
+          <option value="Bag" {% if row_crop and row_crop.unit == 'Bag' %}selected{% endif %}>Bag</option>
+          {% endfor %}
+          {% for extra_u in extra_unit_names %}
+          <option value="{{ extra_u }}" {% if row_crop and row_crop.unit == extra_u %}selected{% endif %}>{{ extra_u }}</option>
+          {% endfor %}
+        </select>
+        <button type="button" class="btn crop-quick-btn px-2" onclick="openQuickUnitModal(this)" title="Quick Add Unit">
+          <i class="ri-add-line"></i>
+        </button>
+      </div>
+    </div>
+    <div>
+      <label class="form-label small d-none d-md-block mb-1">&nbsp;</label>
+      <button type="button" class="crop-delete-btn" onclick="removeCropRow(this)" title="Remove crop">
+        <i class="ri-delete-bin-line"></i>
+      </button>
+    </div>
+  </div>
+</div>

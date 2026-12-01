@@ -67,6 +67,18 @@
             {% endif %}
           </div>
 
+          {% if is_superadmin %}
+          <div class="alert alert-warning d-flex align-items-center justify-content-between p-2.5 mb-3 rounded-3" role="alert" style="background: #fffbeb; border: 1px solid #fde68a;">
+            <div class="d-flex align-items-center gap-2">
+              <i class="ri-shield-user-line text-warning fs-5"></i>
+              <span class="small fw-semibold text-dark">Super Admin account detected.</span>
+            </div>
+            <a href="{{ superadmin_login_url|default:'/admin/' }}" class="btn btn-warning btn-sm px-2.5 py-1 fw-bold text-dark text-nowrap shadow-xs" style="font-size: 12px; border-radius: 6px; text-decoration: none;">
+              Admin Login &rarr;
+            </a>
+          </div>
+          {% endif %}
+
           <button type="submit" class="btn btn-primary w-100 py-2 fw-semibold">Send OTP</button>
 
           <div class="text-center mt-4 pt-3 border-top">

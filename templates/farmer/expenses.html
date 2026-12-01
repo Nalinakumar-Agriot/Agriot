@@ -153,6 +153,404 @@
     color: #c0622e !important;
     font-weight: 600;
   }
+
+  /* ── Expense Details Drawer & Theme Tabs ────────────────────── */
+  #expenseDetailsOffcanvas {
+    --bs-offcanvas-width: 450px;
+    border-left: 1px solid #f1e4d8;
+  }
+  #expenseDetailsOffcanvas .offcanvas-header {
+    background: linear-gradient(180deg, #fffaf5 0%, #ffffff 100%);
+    padding: 1.05rem 1.25rem;
+    border-bottom: 1px solid #f3e4d7 !important;
+  }
+  #expenseDetailsOffcanvas .drawer-header-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: rgba(246, 156, 85, 0.16);
+    color: #e07b32;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    flex-shrink: 0;
+  }
+  #expenseDetailsOffcanvas .offcanvas-body {
+    padding: 1rem 1.2rem 1.5rem;
+    background-color: #f8fafc;
+  }
+  #expenseDetailsOffcanvas .tab-content {
+    background: transparent !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+  #expense-details-panel {
+    background: #ffffff;
+    border: 1px solid #e8ecf2;
+    border-radius: 12px;
+    padding: 1rem;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
+  }
+  .expense-drawer-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+    padding: 4px;
+    background: #fff5ec;
+    border: 1px solid #f5dcc4;
+    border-radius: 12px;
+    margin-bottom: 1rem !important;
+  }
+  .expense-drawer-tabs .nav-link {
+    border: none !important;
+    border-radius: 9px !important;
+    padding: 0.52rem 0.85rem !important;
+    font-size: 13px;
+    font-weight: 600;
+    color: #6b7280 !important;
+    background: transparent !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.2s ease;
+    box-shadow: none !important;
+  }
+  .expense-drawer-tabs .nav-link:hover:not(.active) {
+    background: rgba(246, 156, 85, 0.14) !important;
+    color: #c0622e !important;
+  }
+  .expense-drawer-tabs .nav-link.active {
+    background: linear-gradient(135deg, #f69c55 0%, #ea8434 100%) !important;
+    color: #ffffff !important;
+    box-shadow: 0 3px 10px rgba(246, 156, 85, 0.34) !important;
+  }
+  .expense-log-count-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    background: rgba(246, 156, 85, 0.18);
+    color: #c0622e;
+    transition: all 0.2s ease;
+  }
+  .expense-drawer-tabs .nav-link.active .expense-log-count-badge {
+    background: rgba(255, 255, 255, 0.24);
+    color: #ffffff;
+  }
+
+  /* ── Expense Details Log Clean Revision Cards ───────────────── */
+  .expense-log-section-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px 8px;
+    font-size: 11.5px;
+    color: #64748b;
+  }
+  .expense-log-section-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: #64748b;
+  }
+  .expense-log-toggle-all-btn {
+    border: 1px solid #f2d5ba;
+    background: #fff8f2;
+    color: #c0622e;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .expense-log-toggle-all-btn:hover {
+    background: #fdebd8;
+    border-color: #f69c55;
+    color: #9a4a18;
+  }
+  .expense-log-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .expense-log-card {
+    background: #ffffff;
+    border: 1px solid #e6ebf2;
+    border-left: 3px solid #f69c55;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .expense-log-card:hover {
+    border-color: #f0c9a4;
+    border-left-color: #ea8434;
+    box-shadow: 0 4px 12px rgba(246, 156, 85, 0.1);
+  }
+  .expense-log-card-header {
+    width: 100%;
+    border: none;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    background: linear-gradient(180deg, #fffaf5 0%, #ffffff 100%);
+    border-bottom: 1px solid #edf1f7;
+    transition: background-color 0.18s ease, border-color 0.18s ease;
+  }
+  .expense-log-card-header:hover {
+    background: linear-gradient(180deg, #fff4ea 0%, #fffbf7 100%);
+  }
+  .expense-log-card.is-collapsed .expense-log-card-header {
+    border-bottom-color: transparent;
+  }
+  .expense-log-header-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .expense-log-chevron {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: #fff4ea;
+    color: #c0622e;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    transition: transform 0.22s ease, background-color 0.18s ease;
+  }
+  .expense-log-card-header:hover .expense-log-chevron {
+    background: #fde6cf;
+  }
+  .expense-log-card:not(.is-collapsed) .expense-log-chevron {
+    transform: rotate(180deg);
+  }
+  .expense-log-body-collapse {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 0.24s ease;
+  }
+  .expense-log-card.is-collapsed .expense-log-body-collapse {
+    grid-template-rows: 0fr;
+  }
+  .expense-log-body-inner {
+    overflow: hidden;
+  }
+  .expense-log-editor-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .expense-log-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #fff0e2 0%, #fde2c8 100%);
+    color: #c25e1a;
+    font-size: 12px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    letter-spacing: 0.3px;
+  }
+  .expense-log-editor-name {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #1e293b;
+    margin: 0;
+    line-height: 1.25;
+  }
+  .expense-log-time {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    color: #64748b;
+    margin-top: 2px;
+  }
+  .expense-log-change-count {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #fff4ea;
+    color: #c0622e;
+    border: 1px solid #f6dcc4;
+    white-space: nowrap;
+  }
+  .expense-log-changes {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .expense-log-change-item {
+    padding: 10px 14px;
+    border-bottom: 1px solid #f1f5f9;
+    transition: background-color 0.15s ease;
+  }
+  .expense-log-change-item:last-child {
+    border-bottom: none;
+  }
+  .expense-log-change-item:hover {
+    background-color: #fafbfd;
+  }
+  .expense-log-field-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+    margin-bottom: 5px;
+  }
+  .expense-log-field-label i {
+    color: #e6873c;
+    font-size: 14px;
+    line-height: 1;
+    width: 15px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+  .expense-log-diff-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    padding-left: 21px;
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .expense-val-before {
+    color: #94a3b8;
+    text-decoration: line-through;
+    text-decoration-color: rgba(148, 163, 184, 0.85);
+    word-break: break-word;
+  }
+  .expense-val-before.is-empty {
+    text-decoration: none;
+    font-style: italic;
+    color: #94a3b8;
+  }
+  .expense-diff-arrow {
+    color: #f69c55;
+    font-size: 13px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .expense-val-after {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: #ecfdf5;
+    color: #047857;
+    font-weight: 600;
+    word-break: break-word;
+  }
+  .expense-val-after.is-empty {
+    background: #f1f5f9;
+    color: #64748b;
+    font-weight: 500;
+    font-style: italic;
+  }
+  .expense-log-diff-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-left: 21px;
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  .expense-diff-line {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .expense-diff-tag {
+    flex-shrink: 0;
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    min-width: 32px;
+    text-align: center;
+  }
+  .expense-diff-tag-old {
+    background: #fef2f2;
+    color: #dc2626;
+  }
+  .expense-diff-tag-new {
+    background: #ecfdf5;
+    color: #059669;
+  }
+  .expense-diff-text-old {
+    color: #64748b;
+    text-decoration: line-through;
+    text-decoration-color: rgba(148, 163, 184, 0.8);
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .expense-diff-text-old.is-empty {
+    text-decoration: none;
+    font-style: italic;
+    color: #94a3b8;
+  }
+  .expense-diff-text-new {
+    color: #0f172a;
+    font-weight: 600;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .expense-diff-text-new.is-empty {
+    color: #64748b;
+    font-weight: 500;
+    font-style: italic;
+  }
+  .expense-log-state-box {
+    text-align: center;
+    padding: 2rem 1.25rem;
+    background: #ffffff;
+    border: 1px dashed #dce3ec;
+    border-radius: 12px;
+  }
+  .expense-log-state-icon {
+    width: 46px;
+    height: 46px;
+    margin: 0 auto 10px;
+    border-radius: 50%;
+    background: rgba(246, 156, 85, 0.14);
+    color: #e07b32;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+  }
 </style>
 {% endblock page_css %}
 
@@ -239,30 +637,56 @@ $(document).ready(function () {
 
     window.calculateFarmBalance = function() {
         var priceVal = parseFloat(document.getElementById('farm_expense_actual_price').value) || 0;
-        var paidVal = parseFloat(document.getElementById('farm_expense_paid_amount').value) || 0;
-        var balance = priceVal - paidVal;
-        if (balance < 0) balance = 0;
+        var paidEl = document.getElementById('farm_expense_paid_amount');
+        var paidVal = parseFloat(paidEl.value) || 0;
+        var paidIsInvalid = paidVal < 0 || paidVal > priceVal;
+        paidEl.max = priceVal > 0 ? priceVal : 0;
+        paidEl.classList.toggle('is-invalid', paidIsInvalid);
+        paidEl.setCustomValidity(paidIsInvalid ? 'Paid Amount cannot exceed Actual Price.' : '');
+        var balance = paidIsInvalid ? 0 : Math.max(0, priceVal - paidVal);
         document.getElementById('farm_expense_balance_amount').value = balance;
     };
 
+    function setExpenseSelectValue(select, value) {
+        if (!select) return false;
+        var normalizedValue = value === null || value === undefined ? '' : String(value);
+        var matchingOption = Array.from(select.options).find(function(option) {
+            return String(option.value) === normalizedValue;
+        });
+        if (!matchingOption) return false;
+
+        select.value = normalizedValue;
+        matchingOption.selected = true;
+        if (window.jQuery) window.jQuery(select).trigger('change.select2');
+        return true;
+    }
+
     // Dynamic Crop Split loading on farm selection
-    window.loadCropSplitsForFarm = function(farmId) {
+    window.loadCropSplitsForFarm = function(farmId, selectedSplitId) {
         var cropSelect = document.getElementById('farm_crop_split_select');
         var cropGroup = document.getElementById('farm_crop_split_group');
-        if (!cropSelect || !cropGroup) return;
+        if (!cropSelect || !cropGroup) return Promise.resolve();
+        var requestVersion = (cropSelect._loadVersion || 0) + 1;
+        cropSelect._loadVersion = requestVersion;
+        function refreshSelection() {
+            if (window.jQuery) window.jQuery(cropSelect).trigger('change.select2');
+        }
         cropSelect.innerHTML = '<option value="">-- Loading crops... --</option>';
+        refreshSelection();
         cropGroup.classList.remove('d-none');
 
         if (!farmId) {
-            cropSelect.innerHTML = '<option value="">-- Select a Farm Land first --</option>';
-            return;
+            cropSelect.innerHTML = '<option value="">-- Select Crop --</option>';
+            refreshSelection();
+            return Promise.resolve();
         }
 
-        fetch('/farmer/farms/api/profile/' + farmId + '/', {
+        return fetch('/farmer/farms/api/profile/' + farmId + '/', {
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
         })
         .then(r => r.json())
         .then(data => {
+            if (cropSelect._loadVersion !== requestVersion) return;
             cropSelect.innerHTML = '<option value="">-- Select Crop --</option>';
             var splits = data.splits || [];
             if (splits.length === 0) {
@@ -278,10 +702,14 @@ $(document).ready(function () {
                     cropSelect.appendChild(opt);
                 });
             }
+            if (selectedSplitId) setExpenseSelectValue(cropSelect, selectedSplitId);
+            refreshSelection();
         })
         .catch(function(err) {
+            if (cropSelect._loadVersion !== requestVersion) return;
             console.error('Error loading crops:', err);
-            cropSelect.innerHTML = '<option value="">-- No crop allocation --</option>';
+            cropSelect.innerHTML = '<option value="">-- Select Crop --</option>';
+            refreshSelection();
         });
     };
 
@@ -406,9 +834,8 @@ $(document).ready(function () {
     };
 
     window.openQuickVendorModal = function() {
-        document.getElementById('quick_vendor_name').value = '';
-        document.getElementById('quick_vendor_business').value = '';
-        document.getElementById('quick_vendor_mobile').value = '';
+        var form = document.getElementById('quick_vendor_form');
+        if (form) form.reset();
         var myModal = new bootstrap.Modal(document.getElementById('quick_add_vendor_modal'));
         myModal.show();
     };
@@ -421,8 +848,15 @@ $(document).ready(function () {
             alert('Please enter a Vendor name.');
             return;
         }
+        var mobileDigits = mobile.replace(/\D/g, '');
+        if (mobileDigits.length === 12 && mobileDigits.indexOf('91') === 0) mobileDigits = mobileDigits.slice(-10);
+        if (mobileDigits.length === 11 && mobileDigits.indexOf('0') === 0) mobileDigits = mobileDigits.slice(-10);
+        if (mobileDigits.length !== 10) {
+            alert('Please enter a valid 10-digit mobile number.');
+            return;
+        }
 
-        var formData = new FormData();
+        var formData = new FormData(document.getElementById('quick_vendor_form'));
         formData.append('vendor_name', name);
         formData.append('business_name', business);
         formData.append('mobile_number', mobile);
@@ -439,14 +873,15 @@ $(document).ready(function () {
         .then(data => {
             if (data.success) {
                 var select = document.getElementById('farm_vendor_select');
-                var exists = Array.from(select.options).some(opt => opt.value.toLowerCase() === data.vendor_name.toLowerCase());
+                var vendorId = String(data.id);
+                var exists = Array.from(select.options).some(opt => opt.value === vendorId);
                 if (!exists) {
                     var opt = document.createElement('option');
-                    opt.value = data.vendor_name;
-                    opt.textContent = data.vendor_name + (data.business_name && data.business_name !== data.vendor_name ? ' (' + data.business_name + ')' : '');
+                    opt.value = vendorId;
+                    opt.textContent = data.vendor_name + (data.business_name && data.business_name !== data.vendor_name ? ' (' + data.business_name + ')' : '') + (data.mobile_number ? ' - ' + data.mobile_number : '');
                     select.appendChild(opt);
                 }
-                select.value = data.vendor_name;
+                select.value = vendorId;
 
                 bootstrap.Modal.getInstance(document.getElementById('quick_add_vendor_modal')).hide();
 
@@ -464,6 +899,69 @@ $(document).ready(function () {
         .catch(e => console.error(e));
     };
 
+    window.openQuickExpenseDocumentTypeModal = function() {
+        var input = document.getElementById('quick_expense_document_type_name');
+        if (input) input.value = '';
+        var modalEl = document.getElementById('quick_add_expense_document_type_modal');
+        if (modalEl) {
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+            setTimeout(function() { if (input) input.focus(); }, 200);
+        }
+    };
+
+    window.submitQuickExpenseDocumentType = function() {
+        var input = document.getElementById('quick_expense_document_type_name');
+        var name = (input?.value || '').trim();
+        if (!name) {
+            showExpenseError('Please enter a Document Type name.');
+            input?.focus();
+            return;
+        }
+
+        var formData = new FormData();
+        formData.append('name', name);
+        fetch("{% url 'quick_add_expense_document_type' %}", {
+            method: 'POST',
+            body: formData,
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken'),
+                'X-Requested-With': 'XMLHttpRequest'
+            }
+        })
+        .then(function(response) { return response.json(); })
+        .then(function(data) {
+            var selectedName = data.success ? data.name : (data.is_duplicate ? data.existing_name : '');
+            if (!selectedName) {
+                showExpenseError(data.error || 'Failed to add Document Type.');
+                return;
+            }
+            document.querySelectorAll('.expense-document-type-select').forEach(function(select) {
+                var option = Array.from(select.options).find(function(item) {
+                    return item.value.toLowerCase() === selectedName.toLowerCase();
+                });
+                if (!option) {
+                    option = new Option(selectedName, selectedName);
+                    select.add(option);
+                }
+                select.value = option.value;
+                if (window.jQuery) window.jQuery(select).trigger('change.select2');
+            });
+            var modalEl = document.getElementById('quick_add_expense_document_type_modal');
+            var modal = modalEl ? bootstrap.Modal.getInstance(modalEl) : null;
+            if (modal) modal.hide();
+            if (window.Toastify) {
+                Toastify({
+                    text: data.success ? 'Document Type added and selected!' : 'Existing Document Type selected!',
+                    duration: 2500,
+                    gravity: 'top',
+                    position: 'right',
+                    backgroundColor: '#28a745'
+                }).showToast();
+            }
+        })
+        .catch(function() { showExpenseError('Network error while adding Document Type.'); });
+    };
+
     window.toggleFarmVendorFields();
 
     window.openAddExpenseModal = function() {
@@ -472,6 +970,8 @@ $(document).ready(function () {
         document.getElementById('farm_expense_transaction_id').value = '';
         document.getElementById('add_expense_modal_title').innerHTML = '<i class="ri-money-dollar-circle-line me-2 text-warning"></i> Add Expense';
         document.getElementById('submit_expense_btn_text').textContent = 'Save Expense';
+        document.getElementById('farm_outflow_date').valueAsDate = new Date();
+        window.loadCropSplitsForFarm('');
         
         var recurringToggle = document.getElementById('expense_recurring_toggle');
         if (recurringToggle) {
@@ -503,17 +1003,26 @@ $(document).ready(function () {
         var repeatCycle = btn.getAttribute('data-repeat-cycle') || 'Monthly';
         var reminderType = btn.getAttribute('data-reminder-type') || 'On Due Date';
         var reminderDate = btn.getAttribute('data-reminder-date');
+        var documentType = btn.getAttribute('data-document-type') || '';
+        var tags = btn.getAttribute('data-tags') || '';
+        var splitMatch = tags.match(/(?:CropSplit #|Crop Split ID:\s*)(\d+)/i);
+        var cropSplitId = splitMatch ? splitMatch[1] : '';
 
         document.getElementById('farm_expense_transaction_id').value = id;
         document.getElementById('add_expense_modal_title').innerHTML = '<i class="ri-edit-line me-2 text-primary"></i> Edit Expense';
         document.getElementById('submit_expense_btn_text').textContent = 'Update Expense';
 
-        if (form.querySelector('[name="farm_id"]')) form.querySelector('[name="farm_id"]').value = farm || '';
-        if (form.querySelector('[name="category"]')) form.querySelector('[name="category"]').value = category || '';
-        if (form.querySelector('[name="vendor"]')) form.querySelector('[name="vendor"]').value = vendor || '';
+        setExpenseSelectValue(form.querySelector('[name="farm_id"]'), farm || '');
+        setExpenseSelectValue(form.querySelector('[name="category"]'), category || '');
+        setExpenseSelectValue(form.querySelector('[name="vendor"]'), vendor || '');
         if (form.querySelector('[name="description"]')) form.querySelector('[name="description"]').value = description || '';
         if (form.querySelector('[name="quantity"]')) form.querySelector('[name="quantity"]').value = quantity || '1';
-        if (form.querySelector('[name="unit"]')) form.querySelector('[name="unit"]').value = unit || '';
+        setExpenseSelectValue(form.querySelector('[name="unit"]'), unit || '');
+        var documentTypeSelect = form.querySelector('[name="document_type"]');
+        if (documentType && documentTypeSelect && !Array.from(documentTypeSelect.options).some(function(option) { return option.value === documentType; })) {
+            documentTypeSelect.add(new Option(documentType, documentType));
+        }
+        setExpenseSelectValue(documentTypeSelect, documentType);
 
         document.getElementById('farm_expense_actual_price').value = amount || '';
         document.getElementById('farm_expense_paid_amount').value = paid || '';
@@ -547,63 +1056,11 @@ $(document).ready(function () {
         }
 
         window.toggleFarmVendorFields();
-        if (farm) {
-            window.loadCropSplitsForFarm(farm);
-        }
-
-        var modal = new bootstrap.Modal(document.getElementById('add_farm_expense_modal'));
-        modal.show();
-    };
-
-    window.confirmDeleteExpense = function(id) {
-        var confirmBtn = document.getElementById('confirmDeleteBtn');
-        if (confirmBtn) {
-            confirmBtn.onclick = function() {
-                confirmBtn.disabled = true;
-                confirmBtn.innerHTML = '<i class="ri-loader-4-line spin me-1"></i> Deleting...';
-
-                var formData = new FormData();
-                formData.append('transaction_id', id);
-
-                fetch("{% url 'delete_transaction' %}", {
-                    method: 'POST',
-                    body: formData,
-                    headers: {
-                        'X-CSRFToken': getCookie('csrftoken'),
-                        'X-Requested-With': 'XMLHttpRequest'
-                    }
-                })
-                .then(r => r.json())
-                .then(data => {
-                    confirmBtn.disabled = false;
-                    confirmBtn.innerHTML = 'Delete';
-                    var modalEl = document.getElementById('delete_confirm_modal');
-                    var modal = bootstrap.Modal.getInstance(modalEl);
-                    if (modal) modal.hide();
-
-                    if (data.success) {
-                        Toastify({
-                            text: "Expense deleted successfully!",
-                            duration: 3000,
-                            gravity: "top",
-                            position: "right",
-                            backgroundColor: "#dc3545"
-                        }).showToast();
-                        setTimeout(() => window.location.reload(), 600);
-                    } else {
-                        alert("Error: " + (data.error || "Failed to delete expense."));
-                    }
-                })
-                .catch(err => {
-                    confirmBtn.disabled = false;
-                    confirmBtn.innerHTML = 'Delete';
-                    console.error(err);
-                    alert("Network error while deleting.");
-                });
-            };
-        }
-        var modal = new bootstrap.Modal(document.getElementById('delete_confirm_modal'));
-        modal.show();
+        var cropLoad = window.loadCropSplitsForFarm(farm || '', cropSplitId);
+        Promise.resolve(cropLoad).finally(function() {
+            var modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('add_farm_expense_modal'));
+            modal.show();
+        });
     };
 
     // Reset recurring section on modal open
@@ -717,7 +1174,20 @@ function submitGlobalExpense() {
     }
 
     // ── Balance validation ──────────────────────────────────────────
-    const paidVal   = parseFloat(document.getElementById('farm_expense_paid_amount')?.value || 0);
+    const paidEl    = document.getElementById('farm_expense_paid_amount');
+    const paidVal   = parseFloat(paidEl?.value || 0);
+    if (!Number.isFinite(paidVal) || paidVal < 0) {
+        showExpenseError('Please enter a valid Paid Amount.');
+        paidEl?.focus();
+        return;
+    }
+    if (paidVal > amtVal) {
+        paidEl?.classList.add('is-invalid');
+        paidEl?.setCustomValidity('Paid Amount cannot exceed Actual Price.');
+        showExpenseError('Paid Amount cannot exceed Actual Price.');
+        paidEl?.focus();
+        return;
+    }
     const balanceEl = document.getElementById('farm_expense_balance_amount');
     const balance   = Math.max(0, amtVal - paidVal);
     if (balanceEl) balanceEl.value = balance;
@@ -771,10 +1241,6 @@ function submitGlobalExpense() {
     })
     .then(r => r.json())
     .then(data => {
-        if (saveBtn) {
-            saveBtn.disabled = false;
-            saveBtn.innerHTML = '<i class="ri-add-line me-1"></i> Save Expense & Log to Ledger';
-        }
         if (data.success) {
             // ── Close modal ─────────────────────────────────────────
             const modal = bootstrap.Modal.getInstance(document.getElementById('add_farm_expense_modal'));
@@ -799,6 +1265,10 @@ function submitGlobalExpense() {
             // ── Refresh page after short delay ──────────────────────
             setTimeout(() => window.location.reload(), 600);
         } else {
+            if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.innerHTML = '<i class="ri-add-line me-1"></i> Save Expense & Log to Ledger';
+            }
             showExpenseError('Error: ' + (data.error || 'Something went wrong.'));
         }
     })
@@ -823,42 +1293,6 @@ function showExpenseError(msg) {
     }).showToast();
 }
 
-function deleteExpense(id) {
-    document.getElementById('confirmDeleteBtn').onclick = function() {
-        const formData = new FormData();
-        formData.append('transaction_id', id);
-        
-        fetch("{% url 'delete_transaction' %}", {
-            method: 'POST',
-            body: formData,
-            headers: {
-                'X-CSRFToken': getCookie('csrftoken'),
-                'X-Requested-With': 'XMLHttpRequest'
-            }
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (data.success) {
-                $('#delete_confirm_modal').modal('hide');
-                Toastify({
-                    text: "Expense transaction deleted successfully!",
-                    duration: 3000,
-                    close: true,
-                    gravity: "top",
-                    position: "right",
-                    backgroundColor: "#dc3545",
-                }).showToast();
-                setTimeout(function() {
-                    window.location.reload();
-                }, 500);
-            } else {
-                alert("Error deleting: " + data.error);
-            }
-        });
-    };
-    var myModal = new bootstrap.Modal(document.getElementById('delete_confirm_modal'));
-    myModal.show();
-}
 </script>
 
 <script>
@@ -959,12 +1393,307 @@ function applyDateFilter(val) {
     $('#tableExpenses').DataTable().draw();
 }
 
-function populateExpenseDetails(date, farm, category, description, vendor, actualPriceRaw, balanceDueRaw, docUrl, paymentMethod, quantity, unit, isRecurring, repeatCycle, remType, remDate, docType) {
+let expenseHistoryUrl;
+let expenseHistoryRequest;
+
+function getExpenseLogFieldIcon(fieldName) {
+    const key = (fieldName || '').toLowerCase();
+    if (key.includes('description')) return 'ri-file-text-line';
+    if (key.includes('category')) return 'ri-price-tag-3-line';
+    if (key.includes('vendor')) return 'ri-store-2-line';
+    if (key.includes('balance')) return 'ri-alert-line';
+    if (key.includes('price') || key.includes('amount')) return 'ri-money-dollar-circle-line';
+    if (key.includes('date')) return 'ri-calendar-event-line';
+    if (key.includes('farm')) return 'ri-map-pin-2-line';
+    if (key.includes('crop')) return 'ri-plant-line';
+    if (key.includes('payment')) return 'ri-bank-card-line';
+    if (key.includes('quantity') || key.includes('unit')) return 'ri-scales-3-line';
+    if (key.includes('recurring') || key.includes('repeat') || key.includes('reminder')) return 'ri-repeat-line';
+    if (key.includes('receipt')) return 'ri-attachment-2';
+    if (key.includes('status')) return 'ri-checkbox-circle-line';
+    return 'ri-edit-2-line';
+}
+
+function formatExpenseLogValue(fieldName, rawValue) {
+    if (rawValue === null || rawValue === undefined || String(rawValue).trim() === '') {
+        return { text: 'Not set', isEmpty: true };
+    }
+    const str = String(rawValue);
+    const key = (fieldName || '').toLowerCase();
+    if ((key.includes('price') || key.includes('amount') || key.includes('balance')) && /^-?\d+(\.\d+)?$/.test(str.trim())) {
+        const num = parseFloat(str);
+        return {
+            text: '₹' + num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            isEmpty: false,
+        };
+    }
+    return { text: str, isEmpty: false };
+}
+
+function getEditorInitials(name) {
+    const parts = String(name || 'U').trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return (parts[0] || 'U').slice(0, 2).toUpperCase();
+}
+
+function updateExpenseLogBadge(count) {
+    const badge = document.getElementById('expenseLogCountBadge');
+    if (!badge) return;
+    if (typeof count === 'number' && count > 0) {
+        badge.textContent = String(count);
+        badge.classList.remove('d-none');
+    } else {
+        badge.textContent = '0';
+        badge.classList.add('d-none');
+    }
+}
+
+async function loadExpenseEditHistory() {
+    if (!expenseHistoryUrl) return;
+    expenseHistoryRequest?.abort();
+    const request = new AbortController();
+    expenseHistoryRequest = request;
+    const list = document.getElementById('expenseEditHistory');
+    list.innerHTML =
+        '<div class="expense-log-state-box">' +
+          '<div class="spinner-border spinner-border-sm mb-2" style="color:#f69c55;" role="status" aria-hidden="true"></div>' +
+          '<div class="fw-semibold text-dark" style="font-size:13px;">Loading edit history…</div>' +
+          '<div class="text-muted small mt-1">Fetching recorded updates for this expense</div>' +
+        '</div>';
+    try {
+        const response = await fetch(expenseHistoryUrl, { signal: request.signal, cache: 'no-store' });
+        if (!response.ok) throw new Error('History request failed');
+        const { logs } = await response.json();
+        if (request.signal.aborted) return;
+        list.replaceChildren();
+        updateExpenseLogBadge(logs.length);
+        if (!logs.length) {
+            list.innerHTML =
+                '<div class="expense-log-state-box">' +
+                  '<div class="expense-log-state-icon"><i class="ri-history-line"></i></div>' +
+                  '<div class="fw-semibold text-dark" style="font-size:13.5px;">No edits recorded yet</div>' +
+                  '<div class="text-muted small mt-1">Any future updates to this expense will be tracked here.</div>' +
+                '</div>';
+            return;
+        }
+        const metaBar = document.createElement('div');
+        metaBar.className = 'expense-log-section-meta';
+        const metaLabel = document.createElement('span');
+        metaLabel.className = 'expense-log-section-label';
+        metaLabel.textContent = 'Audit Trail (' + logs.length + ')';
+
+        const toggleAllBtn = document.createElement('button');
+        toggleAllBtn.type = 'button';
+        toggleAllBtn.className = 'expense-log-toggle-all-btn';
+
+        metaBar.append(metaLabel, toggleAllBtn);
+        list.appendChild(metaBar);
+
+        const cardsWrap = document.createElement('div');
+        cardsWrap.className = 'expense-log-list';
+        const dateFormat = new Intl.DateTimeFormat('en-IN', {
+            dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
+        });
+
+        const cards = [];
+        function syncToggleAllBtn() {
+            const anyCollapsed = cards.some(c => c.classList.contains('is-collapsed'));
+            toggleAllBtn.innerHTML = anyCollapsed
+                ? '<i class="ri-arrow-down-s-line"></i><span>Expand All</span>'
+                : '<i class="ri-arrow-up-s-line"></i><span>Collapse All</span>';
+        }
+
+        toggleAllBtn.addEventListener('click', function() {
+            const shouldExpand = cards.some(c => c.classList.contains('is-collapsed'));
+            for (const c of cards) {
+                c.classList.toggle('is-collapsed', !shouldExpand);
+                const hdr = c.querySelector('.expense-log-card-header');
+                if (hdr) hdr.setAttribute('aria-expanded', shouldExpand ? 'true' : 'false');
+            }
+            syncToggleAllBtn();
+        });
+
+        logs.forEach(function(log, idx) {
+            const isExpanded = idx === 0;
+            const bodyId = 'expense-log-body-' + idx;
+            const card = document.createElement('article');
+            card.className = 'expense-log-card' + (isExpanded ? '' : ' is-collapsed');
+
+            const header = document.createElement('button');
+            header.type = 'button';
+            header.className = 'expense-log-card-header';
+            header.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+            header.setAttribute('aria-controls', bodyId);
+
+            const editorWrap = document.createElement('div');
+            editorWrap.className = 'expense-log-editor-wrap';
+
+            const avatar = document.createElement('span');
+            avatar.className = 'expense-log-avatar';
+            avatar.textContent = getEditorInitials(log.editor_name);
+
+            const meta = document.createElement('div');
+            meta.className = 'min-w-0';
+
+            const editor = document.createElement('h6');
+            editor.className = 'expense-log-editor-name text-truncate';
+            editor.textContent = log.editor_name;
+
+            const time = document.createElement('time');
+            time.className = 'expense-log-time';
+            time.dateTime = log.edited_at;
+            const timeIcon = document.createElement('i');
+            timeIcon.className = 'ri-time-line';
+            time.append(timeIcon, document.createTextNode(dateFormat.format(new Date(log.edited_at))));
+
+            meta.append(editor, time);
+            editorWrap.append(avatar, meta);
+
+            const headerRight = document.createElement('span');
+            headerRight.className = 'expense-log-header-right';
+
+            const changeCount = document.createElement('span');
+            changeCount.className = 'expense-log-change-count';
+            const cnt = Array.isArray(log.changes) ? log.changes.length : 0;
+            changeCount.textContent = cnt + (cnt === 1 ? ' change' : ' changes');
+
+            const chevron = document.createElement('span');
+            chevron.className = 'expense-log-chevron';
+            chevron.setAttribute('aria-hidden', 'true');
+            chevron.innerHTML = '<i class="ri-arrow-down-s-line"></i>';
+
+            headerRight.append(changeCount, chevron);
+            header.append(editorWrap, headerRight);
+
+            header.addEventListener('click', function() {
+                const collapsed = card.classList.toggle('is-collapsed');
+                header.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+                syncToggleAllBtn();
+            });
+
+            const collapseWrap = document.createElement('div');
+            collapseWrap.className = 'expense-log-body-collapse';
+            collapseWrap.id = bodyId;
+
+            const collapseInner = document.createElement('div');
+            collapseInner.className = 'expense-log-body-inner';
+
+            const changes = document.createElement('ul');
+            changes.className = 'expense-log-changes';
+            for (const change of (log.changes || [])) {
+                const item = document.createElement('li');
+                item.className = 'expense-log-change-item';
+
+                const label = document.createElement('div');
+                label.className = 'expense-log-field-label';
+                const fieldIcon = document.createElement('i');
+                fieldIcon.className = getExpenseLogFieldIcon(change.field);
+                label.append(fieldIcon, document.createTextNode(change.field));
+
+                const beforeFmt = formatExpenseLogValue(change.field, change.before);
+                const afterFmt = formatExpenseLogValue(change.field, change.after);
+                const isLongDiff = beforeFmt.text.length > 22 || afterFmt.text.length > 22 || (beforeFmt.text.length + afterFmt.text.length) > 36;
+
+                if (isLongDiff) {
+                    const stack = document.createElement('div');
+                    stack.className = 'expense-log-diff-stack';
+
+                    const oldLine = document.createElement('div');
+                    oldLine.className = 'expense-diff-line';
+                    const oldTag = document.createElement('span');
+                    oldTag.className = 'expense-diff-tag expense-diff-tag-old';
+                    oldTag.textContent = 'Old';
+                    const oldText = document.createElement('span');
+                    oldText.className = 'expense-diff-text-old' + (beforeFmt.isEmpty ? ' is-empty' : '');
+                    oldText.textContent = beforeFmt.text;
+                    oldLine.append(oldTag, oldText);
+
+                    const newLine = document.createElement('div');
+                    newLine.className = 'expense-diff-line';
+                    const newTag = document.createElement('span');
+                    newTag.className = 'expense-diff-tag expense-diff-tag-new';
+                    newTag.textContent = 'New';
+                    const newText = document.createElement('span');
+                    newText.className = 'expense-diff-text-new' + (afterFmt.isEmpty ? ' is-empty' : '');
+                    newText.textContent = afterFmt.text;
+                    newLine.append(newTag, newText);
+
+                    stack.append(oldLine, newLine);
+                    item.append(label, stack);
+                } else {
+                    const diffRow = document.createElement('div');
+                    diffRow.className = 'expense-log-diff-inline';
+
+                    const beforeVal = document.createElement('span');
+                    beforeVal.className = 'expense-val-before' + (beforeFmt.isEmpty ? ' is-empty' : '');
+                    beforeVal.textContent = beforeFmt.text;
+
+                    const arrow = document.createElement('i');
+                    arrow.className = 'ri-arrow-right-line expense-diff-arrow';
+                    arrow.setAttribute('aria-hidden', 'true');
+
+                    const afterVal = document.createElement('span');
+                    afterVal.className = 'expense-val-after' + (afterFmt.isEmpty ? ' is-empty' : '');
+                    afterVal.textContent = afterFmt.text;
+
+                    diffRow.append(beforeVal, arrow, afterVal);
+                    item.append(label, diffRow);
+                }
+                changes.appendChild(item);
+            }
+            collapseInner.appendChild(changes);
+            collapseWrap.appendChild(collapseInner);
+            card.append(header, collapseWrap);
+            cards.push(card);
+            cardsWrap.appendChild(card);
+        });
+        syncToggleAllBtn();
+        list.appendChild(cardsWrap);
+    } catch (error) {
+        if (!request.signal.aborted) {
+            list.innerHTML =
+                '<div class="expense-log-state-box">' +
+                  '<div class="expense-log-state-icon" style="background:rgba(220,53,69,0.12);color:#dc3545;"><i class="ri-error-warning-line"></i></div>' +
+                  '<div class="fw-semibold text-dark" style="font-size:13px;">Unable to load edit history</div>' +
+                  '<div class="text-muted small mt-1 mb-2">Something went wrong while fetching logs.</div>' +
+                  '<button type="button" class="btn btn-sm btn-outline-primary rounded-3 px-3" onclick="loadExpenseEditHistory()"><i class="ri-refresh-line me-1"></i>Retry</button>' +
+                '</div>';
+        }
+    }
+}
+
+document.addEventListener('show.bs.offcanvas', function(event) {
+    if (event.target.id !== 'expenseDetailsOffcanvas') return;
+    expenseHistoryRequest?.abort();
+    expenseHistoryUrl = event.relatedTarget?.dataset.editHistoryUrl;
+    updateExpenseLogBadge(0);
+    document.getElementById('expenseEditHistory').replaceChildren();
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('expense-details-tab')).show();
+});
+
+document.addEventListener('shown.bs.tab', function(event) {
+    if (event.target.id !== 'expense-log-tab' || !expenseHistoryUrl) return;
+    loadExpenseEditHistory();
+});
+
+function populateExpenseDetails(date, farm, category, description, vendor, actualPriceRaw, balanceDueRaw, docUrl, paymentMethod, quantity, unit, isRecurring, repeatCycle, remType, remDate, docType, vendorBusiness, vendorMobile, vendorShop, vendorGst, vendorAddress, vendorTaluk, vendorDistrict, vendorState, vendorPincode, vendorDocUrl) {
     document.getElementById('offcanvasDate').innerText = date;
     document.getElementById('offcanvasFarm').innerText = farm;
     document.getElementById('offcanvasCategory').innerText = category;
     document.getElementById('offcanvasDescription').innerText = description;
     document.getElementById('offcanvasVendor').innerText = vendor;
+    document.getElementById('offcanvasVendorBusiness').innerText = vendorBusiness || vendorShop || '—';
+    document.getElementById('offcanvasVendorMobile').innerText = vendorMobile || '—';
+    document.getElementById('offcanvasVendorGst').innerText = vendorGst || '—';
+    document.getElementById('offcanvasVendorAddress').innerText = [vendorAddress, vendorTaluk, vendorDistrict, vendorState, vendorPincode].filter(Boolean).join(', ') || '—';
+    var vendorDocLink = document.getElementById('offcanvasVendorDocument');
+    if (vendorDocUrl && vendorDocUrl !== 'None') {
+        vendorDocLink.href = vendorDocUrl;
+        vendorDocLink.classList.remove('d-none');
+    } else {
+        vendorDocLink.href = '#';
+        vendorDocLink.classList.add('d-none');
+    }
     
     var actualPrice = Math.abs(parseFloat(actualPriceRaw || 0));
     var balDue = Math.abs(parseFloat(balanceDueRaw || 0));
@@ -1368,8 +2097,9 @@ function checkInventoryMatch(inputEl) {
                         <div class="d-flex align-items-center gap-1">
                             <button type="button" class="btn btn-sm btn-icon btn-outline-primary"
                                     title="View Details"
+                                    data-edit-history-url="{% url 'expense_edit_history' exp.id %}"
                                     data-bs-toggle="offcanvas" data-bs-target="#expenseDetailsOffcanvas"
-                                    onclick="populateExpenseDetails('{{ exp.close_date|date:'Y-m-d' }}', '{{ exp.farm.land_name|default:'Farm Level / General'|escapejs }}', '{{ exp.category|escapejs }}', '{{ exp.description|escapejs }}', '{{ exp.vendor.vendor_name|default:'—'|escapejs }}', '{{ exp.amount|stringformat:".2f"|cut:"-" }}', '{{ exp.balance_due|default:0|stringformat:".2f" }}', '{% if exp.document %}{{ exp.document.file.url }}{% else %}None{% endif %}', '{{ exp.payment_method|default:''|escapejs }}', '{{ exp.quantity|default:''|escapejs }}', '{{ exp.unit|default:''|escapejs }}', '{{ exp.is_recurring }}', '{{ exp.repeat_cycle|default:''|escapejs }}', '{{ exp.reminder_type|default:''|escapejs }}', '{{ exp.reminder_custom_date|date:'Y-m-d' }}', '{% if exp.document %}{{ exp.document.category|escapejs }}{% else %}None{% endif %}')">
+                                    onclick="populateExpenseDetails('{{ exp.close_date|date:'Y-m-d' }}', '{{ exp.farm.land_name|default:'Farm Level / General'|escapejs }}', '{{ exp.category|escapejs }}', '{{ exp.description|escapejs }}', '{{ exp.vendor.vendor_name|default:'—'|escapejs }}', '{{ exp.amount|stringformat:".2f"|cut:"-" }}', '{{ exp.balance_due|default:0|stringformat:".2f" }}', '{% if exp.document %}{{ exp.document.file.url }}{% else %}None{% endif %}', '{{ exp.payment_method|default:''|escapejs }}', '{{ exp.quantity|default:''|escapejs }}', '{{ exp.unit|default:''|escapejs }}', '{{ exp.is_recurring }}', '{{ exp.repeat_cycle|default:''|escapejs }}', '{{ exp.reminder_type|default:''|escapejs }}', '{{ exp.reminder_custom_date|date:'Y-m-d' }}', '{% if exp.document %}{{ exp.document.category|escapejs }}{% else %}None{% endif %}', '{{ exp.vendor.business_name|default:''|escapejs }}', '{{ exp.vendor.mobile_number|default:''|escapejs }}', '{{ exp.vendor.shop_name|default:''|escapejs }}', '{{ exp.vendor.gst_number|default:''|escapejs }}', '{{ exp.vendor.address|default:''|escapejs }}', '{{ exp.vendor.taluk|default:''|escapejs }}', '{{ exp.vendor.district|default:''|escapejs }}', '{{ exp.vendor.state|default:''|escapejs }}', '{{ exp.vendor.pincode|default:''|escapejs }}', '{% if exp.vendor.document %}{{ exp.vendor.document.file.url }}{% else %}None{% endif %}')">
                                 <i class="ri-eye-line"></i>
                             </button>
                             {% if exp.document %}
@@ -1382,28 +2112,23 @@ function checkInventoryMatch(inputEl) {
                                     data-id="{{ exp.id }}"
                                     data-date="{{ exp.close_date|date:'Y-m-d' }}"
                                     data-farm="{{ exp.farm_id|default:'' }}"
-                                    data-category="{{ exp.category|escapejs }}"
-                                    data-description="{{ exp.description|escapejs }}"
-                                    data-vendor="{{ exp.vendor.vendor_name|default:''|escapejs }}"
+                                    data-category="{{ exp.category }}"
+                                    data-description="{{ exp.description }}"
+                                    data-vendor="{{ exp.vendor_id|default:'' }}"
                                     data-amount="{{ exp.amount|stringformat:".2f"|cut:"-" }}"
                                     data-balance="{{ exp.balance_due|default:0|stringformat:".2f" }}"
-                                    data-payment-method="{{ exp.payment_method|default:''|escapejs }}"
-                                    data-quantity="{{ exp.quantity|default:''|escapejs }}"
-                                    data-unit="{{ exp.unit|default:''|escapejs }}"
+                                    data-payment-method="{{ exp.payment_method|default:'' }}"
+                                    data-quantity="{{ exp.quantity|default:'' }}"
+                                    data-unit="{{ exp.unit|default:'' }}"
                                     data-is-recurring="{{ exp.is_recurring|yesno:'true,false' }}"
-                                    data-repeat-cycle="{{ exp.repeat_cycle|default:''|escapejs }}"
-                                    data-reminder-type="{{ exp.reminder_type|default:''|escapejs }}"
+                                    data-repeat-cycle="{{ exp.repeat_cycle|default:'' }}"
+                                    data-reminder-type="{{ exp.reminder_type|default:'' }}"
                                     data-reminder-date="{{ exp.reminder_custom_date|date:'Y-m-d' }}"
+                                    data-document-type="{% if exp.document %}{{ exp.document.category|default:'' }}{% endif %}"
+                                    data-tags="{{ exp.tags|default:'' }}"
                                     onclick="openEditExpenseModal(this)">
                                 <i class="ri-pencil-line"></i>
                             </button>
-                            {% if is_direct_farmer %}
-                            <button type="button" class="btn btn-sm btn-icon btn-outline-danger"
-                                    title="Delete Expense"
-                                    onclick="confirmDeleteExpense('{{ exp.id }}')">
-                                <i class="ri-delete-bin-7-line"></i>
-                            </button>
-                            {% endif %}
                         </div>
                     </td>
                 </tr>
@@ -1416,11 +2141,30 @@ function checkInventoryMatch(inputEl) {
 <!-- ── EXPENSE DETAILS OFFCANVAS ─────────────────────────────── -->
 <div class="offcanvas offcanvas-end" tabindex="-1" id="expenseDetailsOffcanvas" aria-labelledby="expenseDetailsOffcanvasLabel">
   <div class="offcanvas-header border-bottom">
-    <h5 class="offcanvas-title fw-bold" id="expenseDetailsOffcanvasLabel">Expense Details</h5>
+    <div class="d-flex align-items-center gap-2">
+      <span class="drawer-header-icon"><i class="ri-bill-line"></i></span>
+      <div>
+        <h5 class="offcanvas-title fw-bold text-dark mb-0" id="expenseDetailsOffcanvasLabel" style="font-size: 16px;">Expense Details</h5>
+        <small class="text-muted" style="font-size: 11.5px;">Summary & edit audit trail</small>
+      </div>
+    </div>
     <button type="button" class="btn-close text-reset" data-bs-dismiss="offcanvas" aria-label="Close"></button>
   </div>
   <div class="offcanvas-body">
-    <div class="d-flex align-items-center mb-4">
+    <div class="nav nav-pills expense-drawer-tabs" role="tablist" aria-label="Expense details">
+      <button class="nav-link active" id="expense-details-tab" type="button" role="tab" data-bs-toggle="tab" data-bs-target="#expense-details-panel" aria-controls="expense-details-panel" aria-selected="true">
+        <i class="ri-file-list-3-line"></i>
+        <span>Details</span>
+      </button>
+      <button class="nav-link" id="expense-log-tab" type="button" role="tab" data-bs-toggle="tab" data-bs-target="#expense-log-panel" aria-controls="expense-log-panel" aria-selected="false">
+        <i class="ri-history-line"></i>
+        <span>Details Log</span>
+        <span class="expense-log-count-badge d-none" id="expenseLogCountBadge">0</span>
+      </button>
+    </div>
+    <div class="tab-content p-0">
+    <div class="tab-pane show active" id="expense-details-panel" role="tabpanel" aria-labelledby="expense-details-tab" tabindex="0">
+    <div class="d-flex align-items-center mb-4" style="padding: 11px;">
       <div class="avatar avatar-md bg-label-primary rounded-circle me-3 d-flex align-items-center justify-content-center" style="width:48px;height:48px;">
         <i class="ri-money-dollar-circle-line fs-3"></i>
       </div>
@@ -1429,7 +2173,7 @@ function checkInventoryMatch(inputEl) {
         <small class="text-muted" id="offcanvasDate">Date</small>
       </div>
     </div>
-    <ul class="list-group list-group-flush border-top">
+    <ul class="list-group list-group-flush border-top" style="padding: 11px;">
       <li class="list-group-item d-flex justify-content-between align-items-center px-0 py-2">
         <span class="text-muted small">Actual Price (Base)</span>
         <span class="fw-semibold text-dark" id="offcanvasActualPrice">₹0.00</span>
@@ -1455,6 +2199,11 @@ function checkInventoryMatch(inputEl) {
         <span class="text-muted small">Vendor</span>
         <span class="fw-semibold text-dark" id="offcanvasVendor">--</span>
       </li>
+      <li class="list-group-item d-flex justify-content-between align-items-center px-0 py-2"><span class="text-muted small">Business / Shop</span><span class="fw-semibold text-dark text-end" id="offcanvasVendorBusiness">--</span></li>
+      <li class="list-group-item d-flex justify-content-between align-items-center px-0 py-2"><span class="text-muted small">Vendor Mobile</span><span class="fw-semibold text-dark" id="offcanvasVendorMobile">--</span></li>
+      <li class="list-group-item d-flex justify-content-between align-items-center px-0 py-2"><span class="text-muted small">Vendor GST</span><span class="fw-semibold text-dark" id="offcanvasVendorGst">--</span></li>
+      <li class="list-group-item d-flex justify-content-between align-items-start px-0 py-2"><span class="text-muted small me-3">Vendor Address</span><span class="fw-semibold text-dark text-end" id="offcanvasVendorAddress">--</span></li>
+      <li class="list-group-item d-flex justify-content-between align-items-center px-0 py-2"><span class="text-muted small">Vendor Document</span><a id="offcanvasVendorDocument" class="fw-semibold d-none" target="_blank" rel="noopener"><i class="ri-file-line me-1"></i>View</a></li>
       <li class="list-group-item d-flex justify-content-between align-items-center px-0 py-2">
         <span class="text-muted small">Payment Channel</span>
         <span class="fw-semibold text-dark" id="offcanvasPaymentMethod">--</span>
@@ -1477,7 +2226,7 @@ function checkInventoryMatch(inputEl) {
         <span class="fw-semibold text-warning-emphasis small" id="offcanvasReminder">--</span>
       </div>
     </div>
-    <div class="mt-4">
+    <div class="m-2">
       <h6 class="text-muted text-uppercase fw-semibold mb-2" style="font-size:12px;">Description</h6>
       <p class="text-dark bg-light p-3 rounded" id="offcanvasDescription">--</p>
     </div>
@@ -1489,6 +2238,11 @@ function checkInventoryMatch(inputEl) {
       <a href="#" id="offcanvasDocLink" target="_blank" class="btn btn-primary btn-sm w-100">
         <i class="ri-file-download-line me-2"></i> View Attachment
       </a>
+    </div>
+    </div>
+    <div class="tab-pane" id="expense-log-panel" role="tabpanel" aria-labelledby="expense-log-tab" tabindex="0">
+      <div id="expenseEditHistory" class="text-muted small" aria-live="polite"></div>
+    </div>
     </div>
   </div>
 </div>
@@ -1534,7 +2288,7 @@ function checkInventoryMatch(inputEl) {
             <select class="form-select" name="vendor" id="farm_vendor_select">
               <option value="" selected>-- Select Vendor --</option>
               {% for vendor in vendors %}
-              <option value="{{ vendor.vendor_name }}">{{ vendor.vendor_name }}{% if vendor.business_name and vendor.business_name != vendor.vendor_name %} ({{ vendor.business_name }}){% endif %}</option>
+              <option value="{{ vendor.id }}">{{ vendor.vendor_name }}{% if vendor.business_name and vendor.business_name != vendor.vendor_name %} ({{ vendor.business_name }}){% endif %}{% if vendor.mobile_number %} - {{ vendor.mobile_number }}{% endif %}</option>
               {% empty %}
               <option disabled>No vendors found — click + Quick Add</option>
               {% endfor %}
@@ -1619,13 +2373,14 @@ function checkInventoryMatch(inputEl) {
           <!-- Amount fields -->
           <div class="col-md-4" id="farm_actual_price_group">
             <label class="form-label fw-semibold" id="farm_amount_label">Actual Price (₹ Base INR)</label>
-            <input type="number" name="amount" id="farm_expense_actual_price" class="form-control" required
+            <input type="number" min="0.01" step="0.01" name="amount" id="farm_expense_actual_price" class="form-control" required
               data-error-msg="Amount is required." placeholder="e.g. 1500" oninput="window.calculateFarmBalance()">
             <div class="invalid-feedback"></div>
           </div>
           <div class="col-md-4" id="farm_amount_paid_group">
             <label class="form-label fw-semibold">Paid Amount</label>
-            <input type="number" id="farm_expense_paid_amount" class="form-control" placeholder="e.g. 1000" oninput="window.calculateFarmBalance()">
+            <input type="number" min="0" step="0.01" name="paid_amount" id="farm_expense_paid_amount" class="form-control" placeholder="e.g. 1000" oninput="window.calculateFarmBalance()">
+            <div class="invalid-feedback">Paid Amount cannot exceed Actual Price.</div>
           </div>
           <div class="col-md-4" id="farm_outstanding_balance_group">
             <label class="form-label fw-semibold">Balance</label>
@@ -1720,8 +2475,13 @@ function checkInventoryMatch(inputEl) {
             <p class="text-muted small fw-semibold mb-2"><i class="ri-attachment-line me-1"></i>Attach Bill / Receipt (Optional)</p>
             <div class="row g-3">
               <div class="col-md-6">
-                <label class="form-label fw-semibold">Document Type</label>
-                <select name="document_type" class="form-select">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                  <label class="form-label fw-semibold mb-0">Document Type</label>
+                  <button type="button" class="btn btn-sm btn-link text-primary p-0 text-decoration-none fw-semibold" style="font-size:12px;" onclick="openQuickExpenseDocumentTypeModal()">
+                    <i class="ri-add-line"></i> Quick Add
+                  </button>
+                </div>
+                <select name="document_type" id="expense_document_type_select" class="form-select expense-document-type-select">
                   <option value="">Select Document Type</option>
                   {% for dt in document_types %}
                   <option value="{{ dt.name }}">{{ dt.name }}</option>
@@ -1751,22 +2511,26 @@ function checkInventoryMatch(inputEl) {
   </div>
 </div>
 
-<!-- CONFIRM DELETE MODAL -->
-<div class="modal fade" id="delete_confirm_modal" tabindex="-1" style="z-index: 10600 !important;" data-bs-backdrop="false">
-  <div class="modal-dialog modal-dialog-centered modal-sm">
-    <div class="modal-content shadow-lg border-0 rounded-4">
-      <div class="modal-header">
-        <h5 class="modal-title text-danger fw-bold">Confirm Delete</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+<!-- Quick Add Expense Document Type Modal -->
+<div class="modal fade" id="quick_add_expense_document_type_modal" tabindex="-1" aria-hidden="true" style="z-index: 10980 !important;" data-bs-backdrop="false">
+  <div class="modal-dialog modal-dialog-centered" style="max-width: 440px;">
+    <div class="modal-content border-0 shadow-lg rounded-4">
+      <div class="modal-header border-bottom py-2 px-3 bg-light">
+        <h6 class="modal-title fw-bold mb-0"><i class="ri-file-list-3-line me-1 text-primary"></i>Quick Add Document Type</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-      <div class="modal-body text-center py-4">
-        <p class="mb-0">
-          Are you sure you want to delete this expense record from the ledger?
-        </p>
-      </div>
-      <div class="modal-footer justify-content-center border-top-0">
-        <button type="button" class="btn btn-light px-4" data-bs-dismiss="modal">Cancel</button>
-        <button type="button" class="btn btn-danger px-4" id="confirmDeleteBtn">Delete</button>
+      <div class="modal-body py-3 px-3">
+        <label class="form-label small fw-semibold">Document Type Name <span class="text-danger">*</span></label>
+        <div class="input-group">
+          <input type="text" id="quick_expense_document_type_name" class="form-control" placeholder="e.g. Purchase Bill, Tax Invoice">
+          <button type="button" class="btn btn-primary px-3" onclick="submitQuickExpenseDocumentType()">
+            <i class="ri-add-line me-1"></i>Add
+          </button>
+        </div>
+        <div class="border-top pt-2 mt-3">
+          <div class="d-flex justify-content-between align-items-center mb-2"><span class="fw-bold text-muted text-uppercase" style="font-size:11px;">Existing Document Types</span><span class="badge bg-light text-secondary border" id="quick_expense_document_type_count_badge">Loading...</span></div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-1 border bg-light" id="quick_expense_document_type_items_list" style="max-height:160px;min-height:50px;"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1791,6 +2555,10 @@ function checkInventoryMatch(inputEl) {
             Vendor Based Liability
           </label>
         </div>
+        <div class="border-top pt-2 mt-3">
+          <div class="d-flex justify-content-between align-items-center mb-2"><span class="fw-bold text-muted text-uppercase" style="font-size:11px;">Existing Expense Types</span><span class="badge bg-light text-secondary border" id="quick_expense_type_count_badge">Loading...</span></div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-1 border bg-light" id="quick_expense_type_items_list" style="max-height:160px;min-height:50px;"></div>
+        </div>
       </div>
       <div class="modal-footer border-top py-2 d-flex justify-content-end">
         <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="modal">Cancel</button>
@@ -1803,33 +2571,44 @@ function checkInventoryMatch(inputEl) {
 </div>
 
 <!-- Quick Add Vendor Modal -->
-<div class="modal fade" id="quick_add_vendor_modal" tabindex="-1" aria-hidden="true" style="z-index: 10950 !important;">
-  <div class="modal-dialog modal-sm modal-dialog-centered">
-    <div class="modal-content border-0 shadow-lg rounded-3">
-      <div class="modal-header border-bottom py-2">
-        <h6 class="modal-title fw-bold text-dark"><i class="ri-user-add-line me-1 text-primary"></i> Quick Add Vendor</h6>
+<div class="modal fade" id="quick_add_vendor_modal" tabindex="-1" aria-hidden="true" style="z-index: 10950 !important;" data-bs-backdrop="false">
+  <div class="modal-dialog modal-dialog-centered" style="max-width: 440px;">
+    <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+      <div class="modal-header border-bottom py-2.5 px-3 bg-light">
+        <h6 class="modal-title fw-bold text-dark mb-0"><i class="ri-user-add-line me-1 text-primary"></i> Quick Add Vendor</h6>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-      <div class="modal-body py-3">
-        <div class="mb-2">
+      <form id="quick_vendor_form" onsubmit="event.preventDefault(); submitQuickVendor();">
+      <div class="modal-body py-3 px-3">
+        <div class="mb-2.5">
           <label class="form-label small fw-semibold">Vendor Name <span class="text-danger">*</span></label>
-          <input type="text" id="quick_vendor_name" class="form-control form-control-sm" placeholder="e.g. Ramaswamy">
+          <input type="text" id="quick_vendor_name" name="vendor_name" class="form-control form-control-sm" placeholder="e.g. Ramaswamy" required>
         </div>
-        <div class="mb-2">
+        <div class="mb-2.5">
+          <label class="form-label small fw-semibold">Contact Mobile <span class="text-danger">*</span></label>
+          <input type="tel" maxlength="13" id="quick_vendor_mobile" name="mobile_number" class="form-control form-control-sm" placeholder="e.g. 9876543210" oninput="this.value = this.value.replace(/[^0-9+]/g, '').slice(0, 13);" required>
+        </div>
+        <div class="mb-3">
           <label class="form-label small fw-semibold">Business / Shop Name</label>
-          <input type="text" id="quick_vendor_business" class="form-control form-control-sm" placeholder="e.g. Agro Supplies">
+          <input type="text" id="quick_vendor_business" name="business_name" class="form-control form-control-sm" placeholder="e.g. Agro Supplies (Optional)">
         </div>
-        <div class="mb-1">
-          <label class="form-label small fw-semibold">Contact Mobile</label>
-          <input type="tel" maxlength="13" id="quick_vendor_mobile" class="form-control form-control-sm" placeholder="+91 9876543210" oninput="this.value = this.value.replace(/[^0-9+]/g, '').slice(0, 13);">
+        <div class="d-flex justify-content-end mb-2">
+          <button type="button" class="btn btn-sm btn-primary px-3 fw-semibold" onclick="submitQuickVendor()">
+            <i class="ri-check-line me-1"></i> Add Vendor
+          </button>
+        </div>
+        <div class="border-top pt-2.5 mt-2">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="fw-bold text-muted text-uppercase" style="font-size:11px; letter-spacing: 0.5px;">Existing Vendors</span>
+            <span class="badge bg-light text-secondary border count-badge" id="quick_vendor_count_badge">Loading...</span>
+          </div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-1.5 border bg-light" id="quick_vendor_items_list" style="max-height:160px;min-height:50px;"></div>
         </div>
       </div>
-      <div class="modal-footer border-top py-2 d-flex justify-content-end">
-        <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="modal">Cancel</button>
-        <button type="button" class="btn btn-sm btn-primary" onclick="submitQuickVendor()">
-          <i class="ri-check-line me-1"></i> Add Vendor
-        </button>
+      <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end">
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
       </div>
+      </form>
     </div>
   </div>
 </div>
@@ -1852,6 +2631,10 @@ function checkInventoryMatch(inputEl) {
           <input type="text" id="quick_unit_slug" class="form-control form-control-sm" placeholder="e.g. kg, l, box">
           <small class="text-muted" style="font-size: 11px;">Optional short code or symbol</small>
         </div>
+        <div class="border-top pt-2 mt-3">
+          <div class="d-flex justify-content-between align-items-center mb-2"><span class="fw-bold text-muted text-uppercase" style="font-size:11px;">Existing Units</span><span class="badge bg-light text-secondary border" id="quick_unit_count_badge">Loading...</span></div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-1 border bg-light" id="quick_unit_items_list" style="max-height:160px;min-height:50px;"></div>
+        </div>
       </div>
       <div class="modal-footer border-top py-2 d-flex justify-content-end">
         <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="modal">Cancel</button>
@@ -1862,5 +2645,110 @@ function checkInventoryMatch(inputEl) {
     </div>
   </div>
 </div>
+
+<script>
+(function() {
+  window.loadQuickMasterItemsList = window.loadQuickMasterItemsList || function(itemType, containerId, badgeId, selectSelectors) {
+    var container = document.getElementById(containerId);
+    var badge = document.getElementById(badgeId);
+    if (!container) return;
+    container.innerHTML = '<div class="text-center text-muted small py-2"><span class="spinner-border spinner-border-sm me-1"></span>Loading...</div>';
+    fetch("{% url 'quick_list_master_items' %}?item_type=" + encodeURIComponent(itemType))
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        var items = data.success && Array.isArray(data.items) ? data.items : [];
+        if (badge) badge.textContent = items.length + (items.length === 1 ? ' Item' : ' Items');
+        container.innerHTML = '';
+        if (!items.length) {
+          container.innerHTML = '<div class="text-center text-muted small py-2 fst-italic">No existing options added yet</div>';
+          return;
+        }
+        items.forEach(function(item) {
+          var row = document.createElement('div');
+          row.className = 'd-flex align-items-center justify-content-between p-2 mb-1 bg-white rounded-2 border quick-master-item-row';
+          row.style.cssText = 'font-size:12px;cursor:pointer;';
+          var textWrap = document.createElement('div');
+          textWrap.className = 'text-truncate me-2 flex-grow-1';
+          var name = document.createElement('span');
+          name.className = 'text-dark fw-medium';
+          name.textContent = item.name;
+          textWrap.appendChild(name);
+          if (item.subtitle) {
+            var subtitle = document.createElement('div');
+            subtitle.className = 'text-muted text-truncate';
+            subtitle.style.fontSize = '11px';
+            subtitle.textContent = item.subtitle;
+            textWrap.appendChild(subtitle);
+          }
+          row.appendChild(textWrap);
+          row.addEventListener('click', function() {
+            if (window.selectExistingMasterOption) {
+              window.selectExistingMasterOption(itemType, item.id, item.name, selectSelectors, row.closest('.modal').id);
+            }
+          });
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'btn btn-sm btn-outline-danger p-0 d-inline-flex align-items-center justify-content-center flex-shrink-0';
+          del.style.cssText = 'width:24px;height:24px;';
+          del.title = 'Delete this option';
+          del.innerHTML = '<i class="ri-delete-bin-line"></i>';
+          del.addEventListener('click', function(e) {
+            e.stopPropagation();
+            window.deleteExpenseQuickMasterItem(itemType, item.id, item.name, containerId, badgeId, selectSelectors);
+          });
+          row.appendChild(del);
+          container.appendChild(row);
+        });
+      })
+      .catch(function() { container.innerHTML = '<div class="text-center text-danger small py-2">Unable to load existing items</div>'; });
+  };
+
+  window.deleteExpenseQuickMasterItem = function(itemType, itemId, itemName, containerId, badgeId, selectSelectors) {
+    var removeItem = function() {
+      var data = new FormData();
+      data.append('item_type', itemType);
+      data.append('item_id', itemId);
+      fetch("{% url 'quick_delete_master_item' %}", {
+        method: 'POST', body: data,
+        headers: {'X-CSRFToken': getCookie('csrftoken'), 'X-Requested-With': 'XMLHttpRequest'}
+      }).then(function(r) { return r.json(); }).then(function(result) {
+        if (!result.success) {
+          if (typeof window.showQuickDeleteError === 'function') {
+            window.showQuickDeleteError(result.error || 'Unable to delete this item.');
+          } else {
+            showExpenseError(result.error || 'Unable to delete this item.');
+          }
+          return;
+        }
+        (selectSelectors || []).forEach(function(selector) {
+          document.querySelectorAll(selector).forEach(function(select) {
+            Array.from(select.options || []).forEach(function(option) {
+              if (String(option.value) === String(itemId) || option.text.trim().toLowerCase() === itemName.trim().toLowerCase()) option.remove();
+            });
+            if (window.jQuery && ($(select).hasClass('select2-hidden-accessible') || $(select).data('select2'))) $(select).trigger('change');
+          });
+        });
+        window.loadQuickMasterItemsList(itemType, containerId, badgeId, selectSelectors);
+      });
+    };
+    if (window.Swal) {
+      Swal.fire({title:'Delete existing item?', text:itemName, icon:'warning', showCancelButton:true, confirmButtonText:'Delete', confirmButtonColor:'#dc3545'})
+        .then(function(r) { if (r.isConfirmed) removeItem(); });
+    } else if (window.confirm('Delete "' + itemName + '"?')) removeItem();
+  };
+
+  document.addEventListener('DOMContentLoaded', function() {
+    [
+      ['quick_add_expense_type_modal','expense_type','quick_expense_type_items_list','quick_expense_type_count_badge',['#farm_expense_type','select[name="category"]']],
+      ['quick_add_vendor_modal','vendor','quick_vendor_items_list','quick_vendor_count_badge',['#farm_vendor_select','select[name="vendor"]']],
+      ['quick_add_unit_modal','unit','quick_unit_items_list','quick_unit_count_badge',['#farm_unit_select','select[name="unit"]']],
+      ['quick_add_expense_document_type_modal','doc_type','quick_expense_document_type_items_list','quick_expense_document_type_count_badge',['#farm_expense_document_type','select[name="document_type"]']]
+    ].forEach(function(cfg) {
+      var modal = document.getElementById(cfg[0]);
+      if (modal) modal.addEventListener('show.bs.modal', function() { window.loadQuickMasterItemsList(cfg[1], cfg[2], cfg[3], cfg[4]); });
+    });
+  });
+})();
+</script>
 
 {% endblock content %}

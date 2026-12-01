@@ -33,6 +33,21 @@
     html, body {
       overflow-x: hidden;
     }
+    @media (max-width: 1199.98px) {
+      #layout-menu .app-brand .layout-menu-toggle {
+        display: grid;
+        place-items: center;
+        flex: 0 0 44px;
+        height: 44px;
+        padding: 0;
+      }
+      #layout-menu .app-brand-link {
+        min-width: 0;
+      }
+      #layout-menu .app-brand-link img {
+        max-width: 100%;
+      }
+    }
     /* Universal Nested & Quick Add Modals Stacking Fix */
     .modal.stacked-modal,
     .modal[id^="quick_add_"],
@@ -56,6 +71,130 @@
     .swal2-popup {
       position: relative;
       z-index: 12001 !important;
+    }
+
+    /* Global Compact SweetAlert2 Modal Styling */
+    .swal2-popup.compact-swal-modal {
+      width: 440px !important;
+      max-width: calc(100vw - 32px) !important;
+      padding: 1.25rem 1.5rem 1.35rem !important;
+      border-radius: 16px !important;
+      background: #ffffff !important;
+      box-shadow: 0 14px 40px rgba(15, 23, 42, 0.18) !important;
+      text-align: center !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-icon {
+      width: 52px !important;
+      height: 52px !important;
+      min-width: 52px !important;
+      min-height: 52px !important;
+      margin: 0.25rem auto 0.65rem !important;
+      border-width: 3px !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-icon .swal2-icon-content {
+      font-size: 28px !important;
+      line-height: 46px !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+    }
+    .swal2-popup .swal2-title,
+    .swal2-container .swal2-popup .swal2-title,
+    .swal2-container .swal2-modal.swal2-popup .swal2-title,
+    .swal2-popup.compact-swal-modal .swal2-title {
+      font-size: 17.5px !important;
+      font-weight: 700 !important;
+      color: #1e293b !important;
+      padding: 0 !important;
+      margin: 0 auto 0.45rem auto !important;
+      line-height: 1.35 !important;
+      text-align: center !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      max-inline-size: 100% !important;
+      display: block !important;
+    }
+    .swal2-popup .swal2-html-container,
+    .swal2-container .swal2-popup .swal2-html-container,
+    .swal2-popup.compact-swal-modal .swal2-html-container {
+      font-size: 12.5px !important;
+      line-height: 1.5 !important;
+      color: #475569 !important;
+      margin: 0.35rem auto 0.85rem auto !important;
+      padding: 0 !important;
+      text-align: center !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      max-inline-size: 100% !important;
+      display: block !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-html-container .badge {
+      font-size: 11.5px !important;
+      padding: 3px 9px !important;
+      font-weight: 600 !important;
+      border-radius: 6px !important;
+      display: inline-block !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-html-container p {
+      margin-bottom: 0.35rem !important;
+      text-align: center !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-html-container p:last-child {
+      margin-bottom: 0 !important;
+      font-size: 11.5px !important;
+      color: #64748b !important;
+      line-height: 1.45 !important;
+      text-align: center !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-actions {
+      margin: 0.65rem auto 0 !important;
+      padding: 0 !important;
+      gap: 10px !important;
+      width: 100% !important;
+      display: flex !important;
+      justify-content: center !important;
+      align-items: center !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-actions button,
+    .swal2-popup.compact-swal-modal .swal2-styled,
+    .swal2-popup.compact-swal-modal .btn {
+      font-size: 13px !important;
+      padding: 0.46rem 1.15rem !important;
+      border-radius: 8px !important;
+      margin: 0 !important;
+      font-weight: 600 !important;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1) !important;
+    }
+    .swal2-popup.compact-swal-modal .btn-warning,
+    .swal2-popup.compact-swal-modal .swal2-confirm {
+      background-color: #d97706 !important;
+      border-color: #d97706 !important;
+      color: #ffffff !important;
+    }
+    .swal2-popup.compact-swal-modal .btn-warning:hover,
+    .swal2-popup.compact-swal-modal .swal2-confirm:hover {
+      background-color: #b45309 !important;
+      border-color: #b45309 !important;
+      color: #ffffff !important;
+    }
+    .swal2-popup.compact-swal-modal .btn-secondary,
+    .swal2-popup.compact-swal-modal .swal2-cancel {
+      background-color: #64748b !important;
+      border-color: #64748b !important;
+      color: #ffffff !important;
+    }
+    .swal2-popup.compact-swal-modal .btn-secondary:hover,
+    .swal2-popup.compact-swal-modal .swal2-cancel:hover {
+      background-color: #475569 !important;
+      border-color: #475569 !important;
+      color: #ffffff !important;
+    }
+    .swal2-popup.compact-swal-modal .swal2-close {
+      font-size: 18px !important;
+      width: 28px !important;
+      height: 28px !important;
+      top: 8px !important;
+      right: 8px !important;
     }
 
     /* Universal Button Loader Styling */
@@ -250,7 +389,6 @@
     /* Bootstrap Input-Group Seamless Alignment with Select2 */
     .input-group {
       flex-wrap: nowrap !important;
-      display: flex !important;
       align-items: stretch !important;
     }
     .input-group > .form-control {
@@ -288,28 +426,34 @@
       border-top-right-radius: 0 !important;
       border-bottom-right-radius: 0 !important;
     }
-    .input-group > .select2-container:last-child .select2-selection--single {
+    .input-group > :not(select):first-child ~ .select2-container:last-child .select2-selection--single {
       border-top-left-radius: 0 !important;
       border-bottom-left-radius: 0 !important;
       border-left: 0 !important;
       height: 38px !important;
     }
-    .input-group > .select2-container:first-child .select2-selection--single {
+    .input-group > .select2-container:first-child .select2-selection--single,
+    .input-group > select:first-child + .select2-container:not(:last-child) .select2-selection--single {
       border-top-right-radius: 0 !important;
       border-bottom-right-radius: 0 !important;
       border-right: 0 !important;
       height: 38px !important;
     }
-    .input-group > .select2-container:not(:first-child):not(:last-child) .select2-selection--single {
+    .input-group > :not(select):first-child ~ .select2-container:not(:last-child) .select2-selection--single {
       border-radius: 0 !important;
       border-left: 0 !important;
+      border-right: 0 !important;
       height: 38px !important;
     }
-    .input-group > .select2-container--default.select2-container--open .select2-selection--single,
-    .input-group > .select2-container--default.select2-container--focus .select2-selection--single {
+    .input-group > :not(select):first-child ~ .select2-container--default.select2-container--open .select2-selection--single,
+    .input-group > :not(select):first-child ~ .select2-container--default.select2-container--focus .select2-selection--single {
       z-index: 5 !important;
       border-left: 1px solid #f1732a !important;
       margin-left: -1px !important;
+    }
+    .input-group > select:first-child + .select2-container--default.select2-container--open .select2-selection--single,
+    .input-group > select:first-child + .select2-container--default.select2-container--focus .select2-selection--single {
+      z-index: 5 !important;
     }
 
     /* Multiple Select2 Styling */
@@ -348,7 +492,7 @@
 
     /* Select2 Dropdown Popup - Never squeeze, no cut-off, no horizontal scrollbars */
     .select2-dropdown {
-      min-width: 175px !important;
+      min-width: 0;
       max-width: calc(100vw - 20px) !important;
       border: 1.5px solid #f1732a !important;
       border-radius: 8px !important;
@@ -361,7 +505,6 @@
     /* Mobile & Small Screen Fluid Adaptation */
     @media (max-width: 767.98px) {
       .select2-dropdown {
-        min-width: 150px !important;
         max-width: calc(100vw - 16px) !important;
       }
       .input-group {
@@ -398,6 +541,10 @@
       background-color: #ffffff !important;
     }
     .select2-search--dropdown .select2-search__field {
+      box-sizing: border-box !important;
+      margin: 0 !important;
+      max-width: 100%;
+      inline-size: 100% !important;
       border: 1px solid #fed7aa !important;
       border-radius: 6px !important;
       padding: 6px 10px !important;
@@ -510,12 +657,58 @@
       border-color: #F69C55 !important;
       box-shadow: 0 0 0 0.18rem rgba(246, 156, 85, 0.18) !important;
     }
+
+    /* Price Analysis Filter Bar Alignment */
+    .price-analysis-filter-row {
+      align-items: flex-end !important;
+    }
+    .price-analysis-filter-row .price-analysis-filter-field {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .price-analysis-filter-row .price-analysis-filter-field .form-label {
+      line-height: 1.25;
+      margin-bottom: 0.375rem !important;
+      white-space: nowrap;
+    }
+    .price-analysis-filter-row .price-analysis-filter-field .form-select,
+    .price-analysis-filter-row .price-analysis-filter-field .form-control,
+    .price-analysis-filter-row .price-analysis-filter-field .select2-container,
+    .price-analysis-filter-row .price-analysis-filter-field .select2-container .select2-selection--single {
+      width: 100% !important;
+      height: 38px !important;
+      min-height: 38px !important;
+      box-sizing: border-box !important;
+    }
+    .price-analysis-filter-row .price-analysis-filter-field .form-control,
+    .price-analysis-filter-row .price-analysis-filter-field .form-select {
+      padding-top: 0.375rem !important;
+      padding-bottom: 0.375rem !important;
+      line-height: 1.4 !important;
+      border-radius: 6px !important;
+      font-size: 0.875rem !important;
+    }
+    .price-analysis-filter-row .price-analysis-filter-action {
+      display: flex;
+      align-items: flex-end;
+    }
+    .price-analysis-filter-row .price-analysis-filter-action .btn {
+      height: 38px !important;
+      min-height: 38px !important;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px !important;
+      box-sizing: border-box !important;
+    }
   </style>
 
   {% block vendor_css %}{% endblock %}
   {% block page_css %}{% endblock %}
   {% include "layout/partials/datatable_alignment_styles.html" %}
   {% include "layout/partials/search_alignment_styles.html" %}
+{% include "layout/partials/indian_phone_input.html" %}
 </head>
 
 <body>
@@ -531,10 +724,11 @@
 
         <!-- ── NAVBAR ── -->
         <nav class="layout-navbar container-fluid navbar navbar-expand-xl navbar-detached align-items-center bg-navbar-theme" id="layout-navbar">
-          <div class="layout-menu-toggle navbar-nav align-items-xl-center me-4 me-xl-0 d-xl-none">
-            <a class="nav-item nav-link px-0 me-xl-6" href="javascript:void(0)">
-              <i class="ri-menu-fill ri-24px"></i>
-            </a>
+          <div class="navbar-nav me-3 d-xl-none">
+            <button type="button" id="mobile-menu-button" class="btn btn-icon btn-text-secondary"
+                    aria-label="Open navigation" aria-controls="layout-menu" aria-expanded="false">
+              <i class="ri-menu-fill ri-24px" aria-hidden="true"></i>
+            </button>
           </div>
 
           <div class="navbar-nav-right d-flex align-items-center" id="navbar-collapse">
@@ -550,7 +744,11 @@
                   aria-controls="notificationOffcanvas">
                   <span class="position-relative">
                     <i class="ri-notification-3-line ri-24px"></i>
-                    {% if unread_notifications_count > 0 %}
+                    {% if farmer_subscription_info and farmer_subscription_info.has_subscription_alert %}
+                    <span class="badge rounded-pill bg-danger badge-notifications border" style="font-size: 0.6rem; padding: 2px 5px; top: -5px; right: -5px;">
+                        {{ unread_notifications_count|add:1 }}
+                    </span>
+                    {% elif unread_notifications_count > 0 %}
                     <span class="badge rounded-pill bg-danger badge-notifications border" style="font-size: 0.6rem; padding: 2px 5px; top: -5px; right: -5px;">
                         {{ unread_notifications_count }}
                     </span>
@@ -584,7 +782,17 @@
                           </div>
                         </div>
                         <div class="flex-grow-1">
-                          <h6 class="mb-0 fw-semibold">{{ request.user.get_full_name|default:request.user.first_name|default:request.user.username|title }}</h6>
+                          <h6 class="mb-0 fw-semibold">
+                            {% if active_manager_name %}
+                              {{ active_manager_name }}
+                            {% elif current_workspace.type == 'manager' and current_workspace.manager_name %}
+                              {{ current_workspace.manager_name }}
+                            {% elif active_manager.name %}
+                              {{ active_manager.name }}
+                            {% else %}
+                              {{ request.user.get_full_name|default:request.user.first_name|default:request.user.username|title }}
+                            {% endif %}
+                          </h6>
                           {% if request.user.is_superuser %}
                             <span class="badge bg-label-primary rounded-pill px-2 py-0 mt-1" style="font-size: 11px;">Super Admin</span>
                           {% elif is_admin_portal_user %}
@@ -604,7 +812,18 @@
                   {% if not is_admin_portal_user %}
                   <li><a class="dropdown-item" href="{% url 'farmer-profile' %}#basic_info"><i class="ri-user-3-line ri-22px me-3"></i>Profile</a></li>
                   <li><a class="dropdown-item" href="{% url 'farmer-profile' %}#documents"><i class="ri-folder-shield-2-line ri-22px me-3"></i>Documentation</a></li>
-                  <li><a class="dropdown-item" href="{% url 'farmer-profile' %}#subscription"><i class="ri-vip-crown-line ri-22px me-3"></i>Subscription</a></li>
+                  {% if not farmer_subscription_info.is_manager_workspace %}
+                  <li>
+                    <a class="dropdown-item d-flex align-items-center justify-content-between" href="{% url 'farmer-profile' %}#subscription">
+                      <span><i class="ri-vip-crown-line ri-22px me-3"></i>Subscription</span>
+                      {% if farmer_subscription_info and farmer_subscription_info.has_no_plan %}
+                      <span class="badge bg-primary rounded-pill ms-2" style="font-size: 10px;">Buy Plan</span>
+                      {% elif farmer_subscription_info and farmer_subscription_info.is_expired %}
+                      <span class="badge bg-danger rounded-pill ms-2" style="font-size: 10px;">Expired</span>
+                      {% endif %}
+                    </a>
+                  </li>
+                  {% endif %}
                   {% else %}
                   <li><a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#my_profile_update"><i class="ri-user-3-line ri-22px me-3"></i>Profile</a></li>
                   {% endif %}
@@ -622,23 +841,32 @@
           <div class="container-fluid flex-grow-1 container-p-y" style="max-width: 100% !important">
             {% if farmer_subscription_info %}
               {% if farmer_subscription_info.has_no_plan %}
-              <div class="alert alert-info border-0 shadow-sm d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 rounded-4 p-3" role="alert" style="background-color: #e8f4fd; border-left: 4px solid #1877f2 !important;">
+              <div class="alert alert-info border-0 shadow-sm d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 rounded-4 p-3" role="alert" style="background-color: #ffffff; border-left: 4px solid #f69c55 !important;">
                 <div class="d-flex align-items-center gap-3">
                   <div class="avatar avatar-sm bg-primary text-white rounded-circle d-flex align-items-center justify-content-center" style="width: 40px; height: 40px;">
                     <i class="ri-vip-crown-line ri-20px"></i>
                   </div>
                   <div>
                     <h6 class="alert-heading mb-0 fw-bold text-primary">No Active Subscription Plan</h6>
-                    <small class="text-muted">
-                      You haven't activated a subscription plan yet. Choose a plan to unlock farm management, crop tracking, expenses, and all features.
+                    <small class="text-muted" style="
+    color: black;
+    font-weight: 500;
+">
+                      {% if farmer_subscription_info.is_manager_workspace %}
+                        The farm owner has not activated a subscription plan yet. Please contact the farm owner to purchase a plan.
+                      {% else %}
+                        You haven't activated a subscription plan yet. Buy a plan from your Profile to unlock farm management, crop tracking, expenses, and all features.
+                      {% endif %}
                     </small>
                   </div>
                 </div>
+                {% if not farmer_subscription_info.is_manager_workspace %}
                 <div class="d-flex align-items-center gap-2">
-                  <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-sm btn-primary fw-semibold text-nowrap shadow-xs">
-                    <i class="ri-shopping-cart-2-line me-1"></i> Buy New Plan
+                  <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-sm btn-primary fw-semibold text-nowrap shadow-xs" onclick="if (typeof activateFarmerTab === 'function') { window.location.hash = '#subscription'; activateFarmerTab(); }">
+                    <i class="ri-shopping-cart-2-line me-1"></i> Buy Plan
                   </a>
                 </div>
+                {% endif %}
               </div>
               {% elif farmer_subscription_info.is_expired %}
               <div class="alert alert-danger border-0 shadow-sm d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 rounded-4 p-3" role="alert">
@@ -649,15 +877,21 @@
                   <div>
                     <h6 class="alert-heading mb-0 fw-bold text-danger">Subscription Plan Expired — View-Only Mode Active</h6>
                     <small class="text-muted">
-                      Your plan ({{ farmer_subscription_info.package_name }}) ended on <strong>{{ farmer_subscription_info.end_date|date:"d M Y" }}</strong>. You can view all existing records, but adding, editing, or deleting data is locked.
+                      {% if farmer_subscription_info.is_manager_workspace %}
+                        The farm owner's plan ({{ farmer_subscription_info.package_name }}) ended on <strong>{{ farmer_subscription_info.end_date|date:"d M Y" }}</strong>. Please contact the farm owner to renew.
+                      {% else %}
+                        Your plan ({{ farmer_subscription_info.package_name }}) ended on <strong>{{ farmer_subscription_info.end_date|date:"d M Y" }}</strong>. You can view all existing records, but adding, editing, or deleting data is locked.
+                      {% endif %}
                     </small>
                   </div>
                 </div>
+                {% if not farmer_subscription_info.is_manager_workspace %}
                 <div class="d-flex align-items-center gap-2">
-                  <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-sm btn-danger fw-semibold text-nowrap shadow-xs">
-                    <i class="ri-shopping-bag-3-line me-1"></i> Renew / Upgrade Plan
+                  <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-sm btn-danger fw-semibold text-nowrap shadow-xs" onclick="if (typeof activateFarmerTab === 'function') { window.location.hash = '#subscription'; activateFarmerTab(); }">
+                    <i class="ri-shopping-bag-3-line me-1"></i> Renew / Buy Plan
                   </a>
                 </div>
+                {% endif %}
               </div>
               {% elif farmer_subscription_info.is_expiring_soon %}
               <div class="alert alert-warning border-0 shadow-sm d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 rounded-4 p-3" role="alert">
@@ -672,11 +906,13 @@
                     </small>
                   </div>
                 </div>
+                {% if not farmer_subscription_info.is_manager_workspace %}
                 <div class="d-flex align-items-center gap-2">
-                  <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-sm btn-warning text-dark fw-bold text-nowrap shadow-xs">
+                  <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-sm btn-warning text-dark fw-bold text-nowrap shadow-xs" onclick="if (typeof activateFarmerTab === 'function') { window.location.hash = '#subscription'; activateFarmerTab(); }">
                     <i class="ri-refresh-line me-1"></i> Renew Now
                   </a>
                 </div>
+                {% endif %}
               </div>
               {% endif %}
             {% endif %}
@@ -689,7 +925,7 @@
             <div class="container-fluid">
               <div class="footer-container d-flex align-items-center justify-content-between py-4 flex-md-row flex-column">
                 <div class="mb-2 mb-md-0">
-                  © <script>document.write(new Date().getFullYear())</script> AgriIOT
+                  © <script>document.write(new Date().getFullYear())</script> AgriOT
                 </div>
               </div>
             </div>
@@ -705,10 +941,45 @@
 
     <!-- Overlay -->
     <div class="layout-overlay layout-menu-toggle"></div>
-    <!-- Drag Target Area To SlideIn Menu On Small Screens -->
-    <div class="drag-target"></div>
   </div>
   <!-- / Layout wrapper -->
+
+  <script id="mobile-sidebar-controls">
+    (() => {
+      const menu = document.getElementById('layout-menu');
+      if (!menu) return;
+      const trigger = document.getElementById('mobile-menu-button');
+      const close = menu.querySelector('.layout-menu-toggle');
+      const page = document.querySelector('.layout-page');
+      const desktop = window.matchMedia('(min-width: 1200px)');
+      function setOpen(open) {
+        document.documentElement.classList.toggle('layout-menu-expanded', open);
+        trigger.setAttribute('aria-expanded', String(open));
+        menu.inert = !desktop.matches && !open;
+        page.inert = open;
+        if (open) close?.focus();
+      }
+      function dismiss() {
+        setOpen(false);
+        trigger.focus();
+      }
+      trigger.addEventListener('click', () => setOpen(true));
+      if (close) {
+        close.setAttribute('aria-label', 'Close navigation');
+        close.addEventListener('click', event => {
+          event.preventDefault();
+          dismiss();
+        });
+      }
+      document.querySelector('.layout-overlay').addEventListener('click', dismiss);
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && page.inert) dismiss();
+      });
+      desktop.addEventListener('change', () => setOpen(false));
+      window.addEventListener('pageshow', () => setOpen(false));
+      setOpen(false);
+    })();
+  </script>
 
   <!-- Update Profile Modal -->
   <div class="modal fade" id="my_profile_update" data-bs-keyboard="false" tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-focus="false">
@@ -799,6 +1070,82 @@ function previewImage(input) {
     </div>
     <div class="offcanvas-body p-0">
       <div id="notificationList">
+        {% if farmer_subscription_info and farmer_subscription_info.has_no_plan %}
+        <div class="d-flex align-items-start gap-3 px-3 py-3 border-bottom notification-item unread" style="background-color: #f0f7ff;">
+          <div class="flex-shrink-0">
+            <div class="bg-primary text-white rounded-circle d-flex align-items-center justify-content-center" style="width:40px;height:40px;">
+              <i class="ri-vip-crown-line fs-4"></i>
+            </div>
+          </div>
+          <div class="flex-grow-1">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <div class="fw-bold text-primary">No Active Plan</div>
+              <span class="badge bg-primary-subtle text-primary rounded-pill" style="font-size: 10px;">Action Required</span>
+            </div>
+            <div class="text-muted small mb-2">
+              {% if farmer_subscription_info.is_manager_workspace %}
+                No active subscription plan on this farm. Please contact the farm owner to purchase a plan.
+              {% else %}
+                You don't have an active subscription plan yet. Go to your Profile to buy a plan and unlock all features.
+              {% endif %}
+            </div>
+            {% if not farmer_subscription_info.is_manager_workspace %}
+            <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-xs btn-primary fw-semibold" onclick="var oc = bootstrap.Offcanvas.getInstance(document.getElementById('notificationOffcanvas')); if (oc) oc.hide(); if (typeof activateFarmerTab === 'function') { window.location.hash = '#subscription'; activateFarmerTab(); }">
+              <i class="ri-shopping-cart-2-line me-1"></i> Buy Plan in Profile
+            </a>
+            {% endif %}
+          </div>
+        </div>
+        {% elif farmer_subscription_info and farmer_subscription_info.is_expired %}
+        <div class="d-flex align-items-start gap-3 px-3 py-3 border-bottom notification-item unread" style="background-color: #fef2f2;">
+          <div class="flex-shrink-0">
+            <div class="bg-danger text-white rounded-circle d-flex align-items-center justify-content-center" style="width:40px;height:40px;">
+              <i class="ri-lock-2-line fs-4"></i>
+            </div>
+          </div>
+          <div class="flex-grow-1">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <div class="fw-bold text-danger">Subscription Plan Expired</div>
+              <span class="badge bg-danger-subtle text-danger rounded-pill" style="font-size: 10px;">View-Only</span>
+            </div>
+            <div class="text-muted small mb-2">
+              {% if farmer_subscription_info.is_manager_workspace %}
+                The farm owner's plan has expired. Please contact the farm owner to renew.
+              {% else %}
+                Your plan ({{ farmer_subscription_info.package_name }}) has ended. Renew or buy a plan from your Profile to restore full access.
+              {% endif %}
+            </div>
+            {% if not farmer_subscription_info.is_manager_workspace %}
+            <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-xs btn-danger fw-semibold" onclick="var oc = bootstrap.Offcanvas.getInstance(document.getElementById('notificationOffcanvas')); if (oc) oc.hide(); if (typeof activateFarmerTab === 'function') { window.location.hash = '#subscription'; activateFarmerTab(); }">
+              <i class="ri-shopping-bag-3-line me-1"></i> Renew / Buy Plan
+            </a>
+            {% endif %}
+          </div>
+        </div>
+        {% elif farmer_subscription_info and farmer_subscription_info.is_expiring_soon %}
+        <div class="d-flex align-items-start gap-3 px-3 py-3 border-bottom notification-item unread" style="background-color: #fffbeb;">
+          <div class="flex-shrink-0">
+            <div class="bg-warning text-white rounded-circle d-flex align-items-center justify-content-center" style="width:40px;height:40px;">
+              <i class="ri-alarm-warning-line fs-4"></i>
+            </div>
+          </div>
+          <div class="flex-grow-1">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <div class="fw-bold text-dark">Plan Expiring Soon</div>
+              <span class="badge bg-warning-subtle text-dark rounded-pill" style="font-size: 10px;">{{ farmer_subscription_info.days_left }}d left</span>
+            </div>
+            <div class="text-muted small mb-2">
+              Your plan ({{ farmer_subscription_info.package_name }}) expires on <strong>{{ farmer_subscription_info.end_date|date:"d M Y" }}</strong>.
+            </div>
+            {% if not farmer_subscription_info.is_manager_workspace %}
+            <a href="{% url 'farmer-profile' %}#subscription" class="btn btn-xs btn-warning text-dark fw-semibold" onclick="var oc = bootstrap.Offcanvas.getInstance(document.getElementById('notificationOffcanvas')); if (oc) oc.hide(); if (typeof activateFarmerTab === 'function') { window.location.hash = '#subscription'; activateFarmerTab(); }">
+              <i class="ri-refresh-line me-1"></i> Renew Now
+            </a>
+            {% endif %}
+          </div>
+        </div>
+        {% endif %}
+
         {% for notification in notifications %}
         <div class="d-flex align-items-start gap-3 px-3 py-3 border-bottom notification-item {% if not notification.is_read %}unread{% endif %}">
           <div class="flex-shrink-0">
@@ -826,7 +1173,9 @@ function previewImage(input) {
           </div>
         </div>
         {% empty %}
+        {% if not farmer_subscription_info or not farmer_subscription_info.has_subscription_alert %}
         <div class="text-center py-5 text-muted">No notifications</div>
+        {% endif %}
         {% endfor %}
       </div>
     </div>
@@ -918,8 +1267,24 @@ function previewImage(input) {
 
   <script>
   (function () {
+      function safePolyfillDt(dt) {
+          if (!dt || !dt.ext) return;
+          try {
+              dt.ext.errMode = 'none';
+              if (!dt.ext.features) dt.ext.features = {};
+              if (typeof dt.ext.features.register !== 'function') {
+                  dt.ext.features.register = function (name, cb) {
+                      if (dt.feature && typeof dt.feature.register === 'function') {
+                          return dt.feature.register(name, cb);
+                      }
+                  };
+              }
+          } catch (e) {}
+      }
+
+      if (window.DataTable) safePolyfillDt(window.DataTable);
       if (window.jQuery && jQuery.fn && jQuery.fn.dataTable) {
-          jQuery.fn.dataTable.ext.errMode = 'none';
+          safePolyfillDt(jQuery.fn.dataTable);
       }
 
       if (!window.jQuery) {
@@ -927,8 +1292,9 @@ function previewImage(input) {
       }
 
       $(function () {
+          if (window.DataTable) safePolyfillDt(window.DataTable);
           if ($.fn.dataTable) {
-              $.fn.dataTable.ext.errMode = 'none';
+              safePolyfillDt($.fn.dataTable);
           }
           $('.datatable').each(function () {
               let $table = $(this);
@@ -962,6 +1328,20 @@ function previewImage(input) {
         focusCancel: true
       }).then(function(result) { return result.isConfirmed; });
     };
+    window.showQuickDeleteError = function(message) {
+      var text = message || 'This item is currently in use and cannot be deleted.';
+      if (typeof Swal !== 'undefined') {
+        return Swal.fire({
+          icon: 'warning',
+          title: 'Cannot Delete',
+          text: text,
+          confirmButtonText: 'OK',
+          confirmButtonColor: '#dc3545',
+          customClass: { popup: 'rounded-4 compact-swal-modal' }
+        });
+      }
+      alert(text);
+    };
   </script>
   {% block vendor_js %}{% endblock %}
   {% block page_js %}{% endblock %}
@@ -985,7 +1365,7 @@ function previewImage(input) {
         // Skip hidden template tags
         if ($el.closest('.d-none-template, template, .template-row').length) return;
 
-        var $modal = $el.closest('.modal, .offcanvas');
+        var $modal = $el.closest('.modal-content, .offcanvas');
         var placeholder = $el.attr('data-placeholder') || $el.attr('placeholder') || ($el.find('option[value=""]').length ? $el.find('option[value=""]').first().text() : ($el.find('option:first').length ? $el.find('option:first').text() : 'Select'));
 
         // Smart width: if select has explicit inline width or is inside an inline group, respect style
@@ -993,16 +1373,16 @@ function previewImage(input) {
         var hasSpecificWidth = /width\s*:\s*\d+/i.test(inlineStyle) || $el.hasClass('form-select-sm') || $el.closest('.input-group').length > 0;
         var s2Width = hasSpecificWidth ? 'style' : '100%';
 
-        // Smart search box: show search only if > 5 options or data-search="true"
-        var optionCount = $el.find('option').length;
-        var minResults = ($el.attr('data-search') === 'true' || optionCount > 5) ? 0 : Infinity;
+        // Always show Select2 search box unless explicitly disabled with data-search="false"
+        var minResults = ($el.attr('data-search') === 'false') ? Infinity : 0;
 
+        var canClear = ($el.attr('data-allow-clear') === 'true' || $el.data('allow-clear') === true);
         $el.select2({
           dropdownParent: $modal.length ? $modal : $(document.body),
           width: s2Width,
           minimumResultsForSearch: minResults,
           placeholder: placeholder,
-          allowClear: false
+          allowClear: canClear
         });
       });
     };
@@ -1026,39 +1406,27 @@ function previewImage(input) {
       }
     });
 
-    // Auto-focus search input & dynamic boundary collision detection to prevent viewport overflow
-    $(document).on('select2:open', function (e) {
-      var $select = $(e.target);
-      setTimeout(function () {
-        var dropdownEl = document.querySelector('.select2-container--open .select2-dropdown');
-        var searchInput = document.querySelector('.select2-container--open .select2-search__field');
-        if (searchInput) searchInput.focus();
-
-        if (dropdownEl && dropdownEl.parentElement) {
-          var container = dropdownEl.parentElement;
-          var rect = dropdownEl.getBoundingClientRect();
-          var viewportWidth = window.innerWidth;
-
-          // 1. Viewport right boundary auto-alignment
-          if (rect.right > viewportWidth - 10) {
-            var diff = rect.right - (viewportWidth - 10);
-            var curLeft = parseFloat(window.getComputedStyle(container).left) || 0;
-            container.style.left = Math.max(10, curLeft - diff) + 'px';
-          }
-
-          // 2. Drawer / Offcanvas boundary auto-alignment
-          var offcanvas = $select.closest('.offcanvas')[0];
-          if (offcanvas) {
-            var offRect = offcanvas.getBoundingClientRect();
-            rect = dropdownEl.getBoundingClientRect();
-            if (rect.right > offRect.right - 10) {
-              var offDiff = rect.right - (offRect.right - 10);
-              var curL = parseFloat(window.getComputedStyle(container).left) || 0;
-              container.style.left = Math.max(offRect.left + 10, curL - offDiff) + 'px';
-            }
-          }
+    // Select2 positions its menu relative to its dropdown parent. Correct horizontal
+    // overflow using a delta so viewport coordinates never become parent offsets.
+    $(document).on('select2:open', function (event) {
+      const select = event.target;
+      requestAnimationFrame(function () {
+        const instance = $(select).data('select2');
+        if (!instance || !instance.isOpen()) return;
+        const wrapper = instance.$dropdown[0];
+        const popup = wrapper.querySelector('.select2-dropdown');
+        if (!popup) return;
+        const search = popup.querySelector('.select2-search__field');
+        if (search && search.offsetWidth) search.focus({preventScroll: true});
+        const rect = popup.getBoundingClientRect();
+        const drawer = select.closest('.offcanvas')?.getBoundingClientRect();
+        const left = Math.max(0, drawer?.left ?? 0);
+        const right = Math.min(document.documentElement.clientWidth, drawer?.right ?? Infinity);
+        const shift = Math.max(left - rect.left, Math.min(0, right - rect.right));
+        if (shift) {
+          wrapper.style.left = ((parseFloat(wrapper.style.left) || 0) + shift) + 'px';
         }
-      }, 25);
+      });
     });
 
     $(window).on('resize', function() {
@@ -1285,7 +1653,7 @@ function previewImage(input) {
       }
 
       // 4. Full Name validation
-      if (el.name === 'full_name' || el.name === 'name') {
+      if (el.name === 'full_name' || (el.name === 'name' && !el.hasAttribute('data-allow-digits'))) {
         if (val.length < 2) {
           showError(el, 'Full name must be at least 2 characters.');
           return false;
@@ -1481,10 +1849,18 @@ function previewImage(input) {
       if (openModals.length > 0) {
         document.body.classList.add('modal-open');
         document.body.style.overflow = 'hidden';
+        if (openModals.length === 1) {
+          document.querySelectorAll('.modal-backdrop').forEach(function (bd) {
+            bd.style.removeProperty('z-index');
+          });
+        }
       }
     });
   })();
   </script>
+
+  <!-- Universal Smart Suggestions & Duplicate Prevention for All Quick Add Forms -->
+  <script src="{% static 'js/agriot-quick-add-suggestions.js' %}"></script>
 
   <!-- Subscription Required / Expired View-Only Action Interceptor -->
   {% if farmer_subscription_info and not farmer_subscription_info.can_mutate %}
@@ -1496,16 +1872,21 @@ function previewImage(input) {
   <script>
   (function () {
     function promptPlanRenewal() {
+      var isMgrWs = {{ farmer_subscription_info.is_manager_workspace|yesno:"true,false" }};
       {% if farmer_subscription_info.has_no_plan %}
-      var title = 'Subscription Required';
-      var text = 'You do not have an active subscription plan yet. Please purchase a plan to start adding farms, crops, and managing your records.';
-      var confirmBtn = '<i class="ri-shopping-cart-2-line me-1"></i> Buy New Plan';
-      var fallbackAlert = 'You do not have an active subscription plan yet. Please purchase a plan to get started.';
+      var title = 'No Active Plan';
+      var text = isMgrWs
+        ? 'No active subscription plan is configured for this farm. Please contact the farm owner to purchase a plan.'
+        : 'You do not have an active subscription plan yet. Please buy a plan from your Profile to unlock farms, crops, and all features.';
+      var confirmBtn = '<i class="ri-shopping-cart-2-line me-1"></i> Buy Plan in Profile';
+      var fallbackAlert = text;
       {% else %}
       var title = 'Plan Expired — View-Only Mode';
-      var text = 'Your Krishi subscription plan has ended. You can view all existing records, but creating, editing, or deleting data is locked. Please renew or purchase a plan to restore full access.';
-      var confirmBtn = '<i class="ri-shopping-bag-3-line me-1"></i> Renew / Purchase Plan';
-      var fallbackAlert = 'Your subscription plan has expired! Please renew or upgrade your plan to make changes.';
+      var text = isMgrWs
+        ? 'The farm owner\'s subscription plan has ended. Please contact the farm owner to renew the plan.'
+        : 'Your subscription plan has ended. You can view existing records, but adding, editing, or deleting is locked. Please renew or buy a plan from your Profile.';
+      var confirmBtn = '<i class="ri-shopping-bag-3-line me-1"></i> Renew / Buy Plan';
+      var fallbackAlert = text;
       {% endif %}
 
       if (window.Swal) {
@@ -1513,18 +1894,35 @@ function previewImage(input) {
           title: title,
           text: text,
           icon: 'warning',
-          showCancelButton: true,
-          confirmButtonText: confirmBtn,
+          iconColor: '#f59e0b',
+          showCancelButton: !isMgrWs,
+          showConfirmButton: true,
+          confirmButtonText: isMgrWs ? 'Understood' : confirmBtn,
           cancelButtonText: 'Dismiss',
-          confirmButtonColor: '#63771F'
+          reverseButtons: true,
+          width: '440px',
+          customClass: {
+            popup: 'compact-swal-modal shadow-lg rounded-4',
+            actions: 'compact-swal-actions gap-2 mt-2',
+            confirmButton: 'btn btn-warning btn-sm px-3 py-2 fw-bold shadow-sm',
+            cancelButton: 'btn btn-secondary btn-sm px-3 py-2 fw-semibold shadow-sm'
+          },
+          buttonsStyling: false
         }).then(function(res) {
-          if (res.isConfirmed) {
-            window.location.href = "{% url 'farmer-profile' %}#subscription";
+          if (!isMgrWs && res.isConfirmed) {
+            if (typeof activateFarmerTab === 'function') {
+              window.location.hash = '#subscription';
+              activateFarmerTab();
+            } else {
+              window.location.href = "{% url 'farmer-profile' %}#subscription";
+            }
           }
         });
       } else {
         alert(fallbackAlert);
-        window.location.href = "{% url 'farmer-profile' %}#subscription";
+        if (!isMgrWs) {
+          window.location.href = "{% url 'farmer-profile' %}#subscription";
+        }
       }
     }
 
@@ -1629,7 +2027,7 @@ function previewImage(input) {
     // Intercept AJAX 403 Forbidden responses
     if (window.jQuery) {
       $(document).ajaxError(function(event, jqXHR) {
-        if (jqXHR.status === 403 && jqXHR.responseJSON && jqXHR.responseJSON.expired) {
+        if (jqXHR.status === 403 && jqXHR.responseJSON && (jqXHR.responseJSON.expired || jqXHR.responseJSON.has_no_plan)) {
           promptPlanRenewal();
         }
       });
@@ -1637,5 +2035,6 @@ function previewImage(input) {
   })();
   </script>
   {% endif %}
+  <script src="{% static 'js/agriot-button-loader.js' %}"></script>
 </body>
 </html>

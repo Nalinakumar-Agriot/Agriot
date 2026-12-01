@@ -2,6 +2,16 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from apps.farmer.acreage import (
+    active_crop_splits_for_farmer,
+    active_farms_for_farmer,
+    allocated_crop_acres,
+    parse_acres,
+    parse_package_acre_limit,
+    total_farmer_farm_acres,
+)
+
+
 class FarmerRegistrationSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=150)
     mobile = serializers.RegexField(r'^[6-9]\d{9}$', max_length=10)
@@ -209,6 +219,15 @@ class FarmerSubscriptionSerializer(serializers.Serializer):
     billing_cycle = serializers.CharField()
     billing_cycle_label = serializers.SerializerMethodField()
     auto_renew = serializers.BooleanField()
+    amount_paid = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
+    credit_applied = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
+    scheduled_package = serializers.IntegerField(
+        source='scheduled_package.id',
+        read_only=True,
+        allow_null=True,
+    )
+    scheduled_package_name = serializers.SerializerMethodField()
+    scheduled_billing_cycle = serializers.CharField(allow_null=True)
     created_at = serializers.DateTimeField(read_only=True)
     updated_at = serializers.DateTimeField(read_only=True)
     package_name = serializers.CharField(source='package.name', allow_null=True)
@@ -233,6 +252,9 @@ class FarmerSubscriptionSerializer(serializers.Serializer):
         from apps.superadmin.subscription_utils import billing_cycle_label
         return billing_cycle_label(obj.billing_cycle)
 
+    def get_scheduled_package_name(self, obj):
+        return obj.scheduled_package.name if obj.scheduled_package else None
+
     def get_balance_acre_limit(self, obj):
         limit = obj.package.max_acre_support if obj.package else None
         if not limit:
@@ -242,15 +264,12 @@ class FarmerSubscriptionSerializer(serializers.Serializer):
         except ValueError:
             return limit
             
-        from apps.farmer.models import Farm
-        farms = Farm.objects.filter(farmer=obj.farmer)
-        total_used = 0.0
-        for f in farms:
-            if f.total_area:
-                try:
-                    total_used += float(f.total_area)
-                except ValueError:
-                    pass
+        try:
+            total_used = float(total_farmer_farm_acres(obj.farmer))
+        except ValueError as exc:
+            raise serializers.ValidationError(
+                {'balance_acre_limit': str(exc)}
+            ) from exc
         balance = limit_val - total_used
         return str(round(balance, 2)) if balance > 0 else "0"
 
@@ -263,8 +282,7 @@ class FarmerSubscriptionSerializer(serializers.Serializer):
         except ValueError:
             return limit
             
-        from apps.farmer.models import Farm
-        used = Farm.objects.filter(farmer=obj.farmer).count()
+        used = active_farms_for_farmer(obj.farmer).count()
         balance = limit_val - used
         return str(balance) if balance > 0 else "0"
 
@@ -277,8 +295,7 @@ class FarmerSubscriptionSerializer(serializers.Serializer):
         except ValueError:
             return limit
             
-        from apps.farmer.models import CropSplit
-        used = CropSplit.objects.filter(farm__farmer=obj.farmer).count()
+        used = active_crop_splits_for_farmer(obj.farmer).count()
         balance = limit_val - used
         return str(balance) if balance > 0 else "0"
 
@@ -298,6 +315,7 @@ class FarmerSubscriptionSerializer(serializers.Serializer):
 
 from apps.farmer.models import Farm
 
+
 class FarmSerializer(serializers.ModelSerializer):
     crop_type_name = serializers.CharField(source='crop_type.name', read_only=True, allow_null=True)
     state_name = serializers.CharField(source='state.name', read_only=True, allow_null=True)
@@ -307,26 +325,99 @@ class FarmSerializer(serializers.ModelSerializer):
     allocated_acres = serializers.SerializerMethodField()
     can_delete = serializers.SerializerMethodField()
     delete_block_reason = serializers.SerializerMethodField()
+    is_inactive = serializers.SerializerMethodField()
+    is_empty = serializers.SerializerMethodField()
+    can_farmer_reactivate = serializers.SerializerMethodField()
+    farm_action_reasons = serializers.SerializerMethodField()
 
     class Meta:
         model = Farm
         fields = '__all__'
         read_only_fields = ['farmer', 'created_at', 'updated_at']
 
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-        manager_staff_id = self.context.get('manager_staff_id')
-        request = self.context.get('request')
-        if manager_staff_id is not None and request is not None and request.method == 'GET':
-            assigned_crop_ids = {
-                split.crop_id
-                for split in instance.splits.all()
-                if split.crop_id is not None
-            }
-            data['crops'] = sorted(assigned_crop_ids)
-            if data.get('crop') not in assigned_crop_ids:
-                data['crop'] = None
-        return data
+    def validate_total_area(self, value):
+        acres = parse_acres(value)
+        if acres is None or acres <= 0:
+            raise serializers.ValidationError(
+                'Farm area must be a valid number greater than zero.'
+            )
+        return value
+
+    def validate(self, attrs):
+        total_area = attrs.get('total_area')
+        if total_area is None:
+            return attrs
+
+        acres = parse_acres(total_area)
+        profile = self.context.get('farmer_profile')
+        if profile is None and self.instance is not None:
+            profile = self.instance.farmer
+        if profile is None:
+            raise serializers.ValidationError({
+                'total_area': 'A farmer profile is required to validate acreage.'
+            })
+
+        if self.instance is not None:
+            try:
+                allocated = allocated_crop_acres(self.instance)
+            except ValueError as exc:
+                raise serializers.ValidationError({'total_area': str(exc)}) from exc
+            if allocated > acres:
+                raise serializers.ValidationError({
+                    'total_area': (
+                        'Farm area cannot be smaller than the acreage allocated '
+                        'to non-inactive crops.'
+                    )
+                })
+
+        from apps.superadmin.models import Subscription
+
+        subscription = (
+            Subscription.objects.filter(
+                farmer=profile,
+                subscription_status='active',
+            )
+            .select_related('package')
+            .order_by('-created_at', '-id')
+            .first()
+        )
+        if subscription is None or subscription.package is None:
+            raise serializers.ValidationError({
+                'total_area': 'An active subscription is required to validate farm acreage.'
+            })
+
+        try:
+            max_acres = parse_package_acre_limit(
+                subscription.package.max_acre_support
+            )
+            farm_is_active = True
+            if self.instance is not None:
+                health_indicator = str(
+                    attrs.get('health_indicator', self.instance.health_indicator) or ''
+                ).strip().lower()
+                notes = str(attrs.get('notes', self.instance.notes) or '').upper()
+                farm_is_active = (
+                    health_indicator != 'inactive'
+                    and '[INACTIVE]' not in notes
+                    and '[DOWNGRADE_INACTIVE]' not in notes
+                )
+            if max_acres is not None and farm_is_active:
+                used_by_other_farms = total_farmer_farm_acres(
+                    profile,
+                    exclude_farm_id=(
+                        self.instance.pk if self.instance is not None else None
+                    ),
+                )
+                if used_by_other_farms + acres > max_acres:
+                    raise serializers.ValidationError({
+                        'total_area': (
+                            'Farm acreage exceeds the subscription limit '
+                            f'of {max_acres} acres.'
+                        )
+                    })
+        except ValueError as exc:
+            raise serializers.ValidationError({'total_area': str(exc)}) from exc
+        return attrs
 
     def get_crop_count(self, obj):
         # Summarize from prefetched splits to avoid a query per farm.
@@ -340,16 +431,12 @@ class FarmSerializer(serializers.ModelSerializer):
         )
 
     def get_allocated_acres(self, obj):
-        """Total acreage allocated across crop splits (uses prefetched splits)."""
-        total = 0.0
-        for s in obj.splits.all():
-            if str(s.stage or '').strip().lower() == 'inactive':
-                continue
-            try:
-                total += float(s.acreage or 0)
-            except (TypeError, ValueError):
-                pass
-        return round(total, 4)
+        try:
+            return round(float(allocated_crop_acres(obj)), 4)
+        except ValueError as exc:
+            raise serializers.ValidationError(
+                {'allocated_acres': str(exc)}
+            ) from exc
 
     def _get_delete_block_reason(self, obj):
         if not hasattr(self, "_farm_delete_block_reasons"):
@@ -365,6 +452,22 @@ class FarmSerializer(serializers.ModelSerializer):
 
     def get_delete_block_reason(self, obj):
         return self._get_delete_block_reason(obj)
+
+    def get_is_inactive(self, obj):
+        from apps.farmer.views import _get_farm_action_state
+        return _get_farm_action_state(obj, obj.farmer)['is_inactive']
+
+    def get_is_empty(self, obj):
+        from apps.farmer.views import _get_farm_action_state
+        return _get_farm_action_state(obj, obj.farmer)['is_empty']
+
+    def get_can_farmer_reactivate(self, obj):
+        from apps.farmer.views import _get_farm_action_state
+        return _get_farm_action_state(obj, obj.farmer)['can_farmer_reactivate']
+
+    def get_farm_action_reasons(self, obj):
+        from apps.farmer.views import _get_farm_action_state
+        return _get_farm_action_state(obj, obj.farmer)['action_reasons']
 
 from apps.farmer.models import CropSplit, FarmActivity, FarmTask
 
@@ -391,6 +494,10 @@ class CropSplitSerializer(serializers.ModelSerializer):
     market_price = serializers.SerializerMethodField()
     can_delete = serializers.SerializerMethodField()
     delete_block_reason = serializers.SerializerMethodField()
+    has_actions = serializers.SerializerMethodField()
+    action_reasons = serializers.SerializerMethodField()
+    is_permanently_inactive = serializers.SerializerMethodField()
+    can_reactivate = serializers.SerializerMethodField()
     crop_latitude = RoundedDecimalField(
         max_digits=18, decimal_places=8, allow_null=True, required=False)
     crop_longitude = RoundedDecimalField(
@@ -399,6 +506,64 @@ class CropSplitSerializer(serializers.ModelSerializer):
     class Meta:
         model = CropSplit
         fields = '__all__'
+
+    def validate_acreage(self, value):
+        if not value.is_finite() or value <= 0:
+            raise serializers.ValidationError(
+                'Crop acreage must be a valid number greater than zero.'
+            )
+        return value
+
+    def validate(self, attrs):
+        if (
+            self.instance is not None
+            and self.instance.stage == 'Inactive'
+            and str(attrs.get('stage', 'Inactive')).strip().lower() != 'inactive'
+        ):
+            raise serializers.ValidationError({
+                'stage': 'This crop is permanently inactive and cannot be reactivated.'
+            })
+
+        if 'acreage' not in attrs:
+            return attrs
+
+        farm = attrs.get('farm') or getattr(self.instance, 'farm', None)
+        if farm is None:
+            return attrs
+
+        farm_area = parse_acres(farm.total_area)
+        if farm_area is None or farm_area <= 0:
+            raise serializers.ValidationError({
+                'acreage': 'The farm must have a valid area before adding crops.'
+            })
+
+        acreage = attrs['acreage']
+        if acreage > farm_area:
+            raise serializers.ValidationError({
+                'acreage': 'Crop acreage cannot exceed the farm total area.'
+            })
+
+        proposed_stage = attrs.get(
+            'stage',
+            getattr(self.instance, 'stage', 'Sown'),
+        )
+        if str(proposed_stage or '').strip().lower() != 'inactive':
+            try:
+                allocated = allocated_crop_acres(
+                    farm,
+                    exclude_split_id=(
+                        self.instance.pk if self.instance is not None else None
+                    ),
+                )
+            except ValueError as exc:
+                raise serializers.ValidationError({'acreage': str(exc)}) from exc
+            if allocated + acreage > farm_area:
+                raise serializers.ValidationError({
+                    'acreage': (
+                        'Crop acreage exceeds the farm area that remains available.'
+                    )
+                })
+        return attrs
 
     def get_market_price(self, obj):
         if not obj.crop or not obj.crop.name:
@@ -482,6 +647,29 @@ class CropSplitSerializer(serializers.ModelSerializer):
 
     def get_delete_block_reason(self, obj):
         return self._get_delete_block_reason(obj)
+
+    def get_has_actions(self, obj):
+        from apps.farmer.views import _get_crop_action_state
+        return _get_crop_action_state(obj, obj.farm.farmer)['has_actions']
+
+    def get_action_reasons(self, obj):
+        from apps.farmer.views import _get_crop_action_state
+        return _get_crop_action_state(obj, obj.farm.farmer)['action_reasons']
+
+    def get_is_permanently_inactive(self, obj):
+        from apps.farmer.views import _get_crop_action_state
+        return (
+            obj.stage == 'Inactive'
+            or _get_crop_action_state(obj, obj.farm.farmer)[
+                'is_permanently_inactive'
+            ]
+        )
+
+    def get_can_reactivate(self, obj):
+        if obj.stage == 'Inactive':
+            return False
+        from apps.farmer.views import _get_crop_action_state
+        return _get_crop_action_state(obj, obj.farm.farmer)['can_reactivate']
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
@@ -611,6 +799,49 @@ class LedgerTransactionSerializer(serializers.ModelSerializer):
 
         data['paid_amount'] = round(paid_amount, 2)
         data['balance_amount'] = round(balance_amount, 2)
+        farm = instance.farm
+        farm_is_inactive = bool(
+            farm
+            and (
+                str(farm.health_indicator or '').strip().lower() == 'inactive'
+                or '[INACTIVE]' in str(farm.notes or '')
+                or '[DOWNGRADE_INACTIVE]' in str(farm.notes or '')
+            )
+        )
+        crop_split_id = None
+        crop_is_inactive = False
+        split_match = re.search(
+            r'(?:CropSplit\s*#|Crop\s*Split\s*ID:\s*)(\d+)',
+            f'{instance.tags or ""} {instance.description or ""}',
+            re.IGNORECASE,
+        )
+        if split_match:
+            from apps.farmer.models import CropSplit
+
+            split = CropSplit.objects.filter(
+                id=int(split_match.group(1)),
+                farm__farmer=instance.farmer,
+            ).select_related('farm').first()
+            if split:
+                crop_split_id = split.id
+                split_farm = split.farm
+                split_farm_is_inactive = bool(
+                    split_farm
+                    and (
+                        str(split_farm.health_indicator or '').strip().lower()
+                        == 'inactive'
+                        or '[INACTIVE]' in str(split_farm.notes or '')
+                        or '[DOWNGRADE_INACTIVE]' in str(split_farm.notes or '')
+                    )
+                )
+                farm_is_inactive = farm_is_inactive or split_farm_is_inactive
+                crop_is_inactive = (
+                    str(split.stage or '').strip().lower() == 'inactive'
+                    or split_farm_is_inactive
+                )
+        data['crop_split_id'] = crop_split_id
+        data['farm_is_inactive'] = farm_is_inactive
+        data['crop_is_inactive'] = crop_is_inactive
         # Website parity: farm land name cell (financials_sales.html) — mobile
         # reads `farm_name`; without a farm the template falls back to
         # 'General Farm', which the client does.
@@ -634,6 +865,11 @@ from apps.farmer.models import FarmerStaff
 
 class FarmerStaffSerializer(serializers.ModelSerializer):
     joining_date = serializers.DateField(source='date_of_joining', required=False, allow_null=True)
+    clear_reporting_manager = serializers.BooleanField(
+        write_only=True,
+        required=False,
+        default=False,
+    )
     designation_name = serializers.CharField(
         source='designation.name', read_only=True, allow_null=True
     )
@@ -641,7 +877,7 @@ class FarmerStaffSerializer(serializers.ModelSerializer):
     class Meta:
         model = FarmerStaff
         fields = '__all__'
-        read_only_fields = ['farmer', 'created_at']
+        read_only_fields = ['farmer', 'created_at', 'user']
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -678,9 +914,44 @@ class StaffAttendanceSerializer(serializers.ModelSerializer):
 
 class StaffAdvanceSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source='staff.name', read_only=True, allow_null=True)
+    is_paid = serializers.SerializerMethodField()
+    total_paid_amount = serializers.SerializerMethodField()
+    remaining_balance = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
+    payment_history = serializers.SerializerMethodField()
+
     class Meta:
         model = StaffAdvance
         fields = '__all__'
+        read_only_fields = ('is_paid',)
+
+    def _summary(self, advance):
+        from apps.farmer.advance_payments import summarize_staff_advances
+
+        cache = self.context.setdefault('_staff_advance_summaries', {})
+        if advance.staff_id not in cache:
+            cache[advance.staff_id] = summarize_staff_advances(advance.staff_id)
+        return cache[advance.staff_id][advance.pk]
+
+    def get_is_paid(self, advance):
+        return self._summary(advance)['remaining_balance'] <= 0
+
+    def get_total_paid_amount(self, advance):
+        return self._summary(advance)['total_paid_amount']
+
+    def get_remaining_balance(self, advance):
+        return self._summary(advance)['remaining_balance']
+
+    def get_payment_status(self, advance):
+        summary = self._summary(advance)
+        if summary['total_paid_amount'] <= 0:
+            return 'Pending'
+        if summary['remaining_balance'] > 0:
+            return 'Partially Paid'
+        return 'Fully Paid'
+
+    def get_payment_history(self, advance):
+        return self._summary(advance)['payment_history']
 
 class StaffPayrollSerializer(serializers.ModelSerializer):
     employee_name = serializers.CharField(source='staff.name', read_only=True, allow_null=True)

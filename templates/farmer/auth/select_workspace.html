@@ -59,7 +59,7 @@
           <input type="hidden" name="workspace_type" value="{{ ws.type }}">
           <input type="hidden" name="target_id" value="{{ ws.target_id }}">
 
-          <div class="workspace-card p-4 h-100 d-flex flex-column justify-content-between {% if ws.type == 'manager' %}manager-card{% endif %}" onclick="this.closest('form').submit();">
+          <div class="workspace-card p-4 h-100 d-flex flex-column justify-content-between {% if ws.type == 'manager' %}manager-card{% endif %}" onclick="if (event.target.closest('button')) return; this.closest('form').submit();">
             <div>
               <div class="d-flex align-items-center justify-content-between mb-3">
                 <div class="workspace-icon {% if ws.type == 'farmer' %}bg-farmer-icon{% else %}bg-manager-icon{% endif %}">
@@ -79,7 +79,7 @@
                 {% if ws.type == 'farmer' %}
                   <span><i class="ri-shield-user-line me-1 text-success"></i>Personal Farm Ownership</span>
                 {% else %}
-                  <span><i class="ri-building-line me-1 text-warning"></i>Employed by <strong>{{ ws.owner_name }}</strong></span>
+                  <span><i class="ri-user-line me-1 text-warning"></i>Under Farmer: <strong class="text-dark">{{ ws.owner_name }}</strong></span>
                 {% endif %}
               </div>
 

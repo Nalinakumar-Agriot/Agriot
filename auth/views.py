@@ -1,36 +1,20 @@
 from django.http import JsonResponse
 from django.contrib.auth.decorators import login_required
-from django.db.models import Q
-from .models import SystemNotification
+from apps.farmer.notification_utils import get_scoped_notifications
 
 @login_required
 def mark_all_notifications_read(request):
-    role = None
-    if hasattr(request.user, 'profile'):
-        role = request.user.profile.role
-
-    if role == 'superadmin':
-        query = Q(is_read=False)
-    else:
-        query = Q(user=request.user, is_read=False)
-        if role:
-            query |= Q(user__isnull=True, role_target=role, is_read=False)
-            
-    SystemNotification.objects.filter(query).update(is_read=True)
+    qs = get_scoped_notifications(request.user, request=request)
+    qs.filter(is_read=False).update(is_read=True)
     return JsonResponse({'status': 'success'})
 
 @login_required
 def clear_all_notifications(request):
-    role = None
-    if hasattr(request.user, 'profile'):
-        role = request.user.profile.role
-
-    if role == 'superadmin':
-        query = Q()
+    from apps.farmer.workspaces import resolve_workspace
+    farmer_prof, active_mgr = resolve_workspace(request)
+    qs = get_scoped_notifications(request.user, request=request)
+    if active_mgr:
+        qs.update(is_read=True)
     else:
-        query = Q(user=request.user)
-        if role:
-            query |= Q(user__isnull=True, role_target=role)
-            
-    SystemNotification.objects.filter(query).delete()
+        qs.delete()
     return JsonResponse({'status': 'success'})

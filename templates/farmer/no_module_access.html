@@ -1,0 +1,29 @@
+{% extends "layout/layout_vertical.html" %}
+{% load static %}
+{% block title %}Access Restricted{% endblock title %}
+
+{% block content %}
+<div class="container-xxl flex-grow-1 container-p-y d-flex align-items-center justify-content-center" style="min-height: 70vh;">
+  <div class="card text-center p-4 shadow-sm border-0" style="max-width: 520px; border-radius: 16px;">
+    <div class="card-body">
+      <div class="mb-3">
+        <span class="badge bg-label-danger p-3 rounded-circle">
+          <i class="ri-shield-keyhole-line ri-3x text-danger"></i>
+        </span>
+      </div>
+      <h4 class="fw-bold text-dark mb-2">Access Restricted</h4>
+      <p class="text-muted mb-4">
+        You do not have permission to access the <strong>{{ module_name|default:"Dashboard" }}</strong> module in this workspace. Please contact your farm owner or administrator to update your module permissions.
+      </p>
+      <div class="d-flex gap-2 justify-content-center">
+        <a href="{% url 'select-workspace' %}" class="btn btn-outline-primary">
+          <i class="ri-arrow-left-right-line me-1"></i> Switch Workspace
+        </a>
+        <a href="{% url 'farmer-logout' %}" class="btn btn-danger">
+          <i class="ri-logout-box-r-line me-1"></i> Logout
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock content %}

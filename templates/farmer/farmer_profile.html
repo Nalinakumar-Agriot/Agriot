@@ -112,33 +112,17 @@
 {{ block.super }}
 <script>
 function toggleFarmerType() {
-    const individualRadio = document.getElementById('farmer_type_individual');
-    const companySection = document.getElementById('companyInformationSection');
-
-    const companyName = document.getElementById('company_name');
-    const companyMobile = document.getElementById('company_mobile_number');
-    const msmeNumber = document.getElementById('msme_number');
-    const msmeCertificate = document.getElementById('msme_certificate');
-
-    if (!individualRadio || !companySection) {
-        return;
-    }
-
-    if (individualRadio.checked) {
-        companySection.style.display = 'none';
-        companyName.required = false;
-        companyMobile.required = false;
-        msmeNumber.required = false;
-        msmeCertificate.required = false;
-    } else {
-        companySection.style.display = 'block';
-        companyName.required = true;
-        companyMobile.required = true;
-        msmeNumber.required = true;
-        {% if not profile.msme_certificate %}
-            msmeCertificate.required = true;
-        {% endif %}
-    }
+    const form = document.getElementById('personalInfoForm');
+    if (!form) return;
+    const company = form.elements.farmer_type.value === 'company';
+    form.querySelectorAll('[data-company-only]').forEach(section => {
+        section.classList.toggle('d-none', !company);
+        section.querySelectorAll('input').forEach(input => {
+            input.disabled = !company;
+            input.required = company && input.dataset.hasCertificate !== 'true';
+            if (!company) window.AgriValidate.clearError(input);
+        });
+    });
 }
 
 function toggleEdit(showEdit) {
@@ -151,6 +135,7 @@ function toggleEdit(showEdit) {
 function togglePersonalEdit(showEdit) {
     document.getElementById('personalViewMode').style.display = showEdit ? 'none' : 'block';
     document.getElementById('personalEditMode').style.display = showEdit ? 'block' : 'none';
+    if (showEdit) toggleFarmerType();
 }
 
 function toggleManagerEdit(showEdit) {
@@ -222,6 +207,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 });
+window.addEventListener('hashchange', activateFarmerTab);
 
 window.addEventListener('hashchange', function() {
     activateFarmerTab();
@@ -447,7 +433,7 @@ window.addEventListener('hashchange', function() {
                                     </div>
                                     <div class="col-6">
                                         <label class="text-muted small fw-semibold">Contact Mobile No *</label>
-                                        <input type="text" name="mobile_number" class="form-control form-control-sm" value="{{ staff_obj.mobile_number|default:request.user.username }}" required>
+                                        <input type="tel" name="mobile_number" class="form-control form-control-sm" value="{{ staff_obj.mobile_number|default:request.user.username }}" maxlength="10" pattern="[0-9]{10}" inputmode="numeric" required>
                                     </div>
                                     <div class="col-12">
                                         <label class="text-muted small fw-semibold">Residential Address</label>
@@ -479,7 +465,7 @@ window.addEventListener('hashchange', function() {
                                     </div>
                                     <div class="col-6">
                                         <label class="text-muted small fw-semibold">Contact Mobile No</label>
-                                        <input type="text" name="mobile_number" class="form-control form-control-sm" value="{{ profile.mobile_number|default:request.user.username }}">
+                                        <input type="tel" name="mobile_number" class="form-control form-control-sm" value="{{ profile.mobile_number|default:request.user.username }}" maxlength="10" pattern="[0-9]{10}" inputmode="numeric">
                                     </div>
                                     <div class="col-6">
                                         <label class="text-muted small fw-semibold">Primary Crop</label>
@@ -710,7 +696,7 @@ window.addEventListener('hashchange', function() {
                                     </div>
                                     <div class="col-md-6">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">Contact Mobile Number *</label>
-                                        <input type="text" name="mobile_number" class="form-control form-control-sm" value="{{ staff_obj.mobile_number|default:request.user.username }}" required>
+                                        <input type="tel" name="mobile_number" class="form-control form-control-sm" value="{{ staff_obj.mobile_number|default:request.user.username }}" maxlength="10" pattern="[0-9]{10}" inputmode="numeric" required>
                                     </div>
                                     <div class="col-md-6">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">Email Address</label>
@@ -772,15 +758,13 @@ window.addEventListener('hashchange', function() {
                                             <input
                                                 class="form-check-input"
                                                 type="radio"
-                                                name="farmer_type"
-                                                id="farmer_type_individual"
-                                                value="individual"
+                                                id="view_farmer_type_individual"
+                                                disabled
                                                 {% if profile.farmer_type == 'individual' or not profile.farmer_type %}
                                                     checked
                                                 {% endif %}
-                                                onchange="toggleFarmerType()"
                                             >
-                                            <label class="form-check-label fw-semibold" for="farmer_type_individual">
+                                            <label class="form-check-label fw-semibold" for="view_farmer_type_individual">
                                                 <i class="ri-user-line me-1 text-primary"></i>
                                                 Individual
                                             </label>
@@ -790,15 +774,13 @@ window.addEventListener('hashchange', function() {
                                             <input
                                                 class="form-check-input"
                                                 type="radio"
-                                                name="farmer_type"
-                                                id="farmer_type_company"
-                                                value="company"
+                                                id="view_farmer_type_company"
+                                                disabled
                                                 {% if profile.farmer_type == 'company' %}
                                                     checked
                                                 {% endif %}
-                                                onchange="toggleFarmerType()"
                                             >
-                                            <label class="form-check-label fw-semibold" for="farmer_type_company">
+                                            <label class="form-check-label fw-semibold" for="view_farmer_type_company">
                                                 <i class="ri-building-line me-1 text-primary"></i>
                                                 Company
                                             </label>
@@ -809,7 +791,6 @@ window.addEventListener('hashchange', function() {
                                 <!-- Company Information -->
                                 <div
                                     class="col-12"
-                                    id="companyInformationSection"
                                     style="{% if profile.farmer_type != 'company' %}display:none;{% endif %}"
                                 >
 
@@ -842,8 +823,7 @@ window.addEventListener('hashchange', function() {
 
                                                 <input
                                                     type="text"
-                                                    name="company_name"
-                                                    id="company_name"
+                                                    readonly
                                                     class="form-control form-control-sm"
                                                     value="{{ profile.company_name|default:'' }}"
                                                     placeholder="Enter company name"
@@ -859,8 +839,7 @@ window.addEventListener('hashchange', function() {
 
                                                 <input
                                                     type="text"
-                                                    name="company_mobile_number"
-                                                    id="company_mobile_number"
+                                                    readonly
                                                     class="form-control form-control-sm"
                                                     value="{{ profile.company_mobile_number|default:'' }}"
                                                     maxlength="10"
@@ -962,24 +941,14 @@ window.addEventListener('hashchange', function() {
                                     </div>
                                 </div>
                                 <!-- MSME Number -->
+                                {% if profile.farmer_type == 'company' %}
                                 <div class="col-md-6">
                                     <label class="text-muted text-uppercase fw-bold d-block mb-1"
                                         style="font-size:11px;">
-                                        MSME / Udyam Registration No *
+                                        Udyam (MSME) Registration No *
                                     </label>
 
-                                    <input
-                                        type="text"
-                                        name="msme_number"
-                                        id="msme_number"
-                                        class="form-control form-control-sm text-uppercase"
-                                        value="{{ profile.msme_number|default:'' }}"
-                                        placeholder="Example: UDYAM-TN-00-0000000"
-                                    >
-
-                                    <small class="text-muted">
-                                        Enter your Udyam/MSME registration number.
-                                    </small>
+                                    <div class="border rounded-3 px-3 py-2 fw-semibold bg-light">{{ profile.msme_number|default:'N/A' }}</div>
                                 </div>
 
                                 <!-- MSME Certificate -->
@@ -988,18 +957,6 @@ window.addEventListener('hashchange', function() {
                                         style="font-size:11px;">
                                         MSME Certificate *
                                     </label>
-
-                                    <input
-                                        type="file"
-                                        name="msme_certificate"
-                                        id="msme_certificate"
-                                        class="form-control form-control-sm"
-                                        accept=".pdf,.jpg,.jpeg,.png"
-                                    >
-
-                                    <small class="text-muted">
-                                        PDF, JPG or PNG — maximum 10MB.
-                                    </small>
 
                                     {% if profile.msme_certificate %}
                                         <div class="mt-2 d-flex align-items-center gap-2">
@@ -1020,8 +977,11 @@ window.addEventListener('hashchange', function() {
                                                 View
                                             </button>
                                         </div>
+                                    {% else %}
+                                        <div class="border rounded-3 px-3 py-2 fw-semibold bg-light">Not uploaded</div>
                                     {% endif %}
                                 </div>
+                                {% endif %}
                             </div>
 
                             <!-- Section 3 -->
@@ -1103,8 +1063,9 @@ window.addEventListener('hashchange', function() {
 
                         <!-- ============ EDIT MODE ============ -->
                         <div id="personalEditMode" style="display:none;">
-                            <form id="personalInfoForm">
+                            <form id="personalInfoForm" enctype="multipart/form-data">
                                 {% csrf_token %}
+                                <input type="hidden" name="profile_section" value="kyc">
                                 <div class="row g-3">
                                     <!-- Farmer Type -->
                                     <div class="col-12">
@@ -1121,6 +1082,7 @@ window.addEventListener('hashchange', function() {
                                                     name="farmer_type"
                                                     id="farmer_type_individual"
                                                     value="individual"
+                                                    required
                                                     {% if profile.farmer_type == 'individual' or not profile.farmer_type %}
                                                         checked
                                                     {% endif %}
@@ -1154,9 +1116,8 @@ window.addEventListener('hashchange', function() {
                                     </div>
                                     <!-- Company Information -->
                                     <div
-                                        class="col-12"
-                                        id="companyInformationSection"
-                                        style="{% if profile.farmer_type != 'company' %}display:none;{% endif %}"
+                                        class="col-12 {% if profile.farmer_type != 'company' %}d-none{% endif %}"
+                                        data-company-only
                                     >
 
                                         <div class="border rounded-3 p-3 bg-light">
@@ -1211,6 +1172,7 @@ window.addEventListener('hashchange', function() {
                                                         value="{{ profile.company_mobile_number|default:'' }}"
                                                         maxlength="10"
                                                         pattern="[0-9]{10}"
+                                                        inputmode="numeric"
                                                         placeholder="10 digit mobile number"
                                                     >
                                                 </div>
@@ -1232,9 +1194,10 @@ window.addEventListener('hashchange', function() {
                                     <div class="col-md-4">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">Gender *</label>
                                         <select name="gender" class="form-select form-select-sm" required>
-                                            <option value="Male" {% if profile.gender == 'Male' %}selected{% endif %}>Male</option>
-                                            <option value="Female" {% if profile.gender == 'Female' %}selected{% endif %}>Female</option>
-                                            <option value="Other" {% if profile.gender == 'Other' %}selected{% endif %}>Other</option>
+                                            <option value="">Select Gender</option>
+                                            <option value="Male" {% if profile.gender|lower == 'male' %}selected{% endif %}>Male</option>
+                                            <option value="Female" {% if profile.gender|lower == 'female' %}selected{% endif %}>Female</option>
+                                            <option value="Other" {% if profile.gender|lower == 'other' %}selected{% endif %}>Other</option>
                                         </select>
                                     </div>
                                     <div class="col-md-4">
@@ -1245,7 +1208,7 @@ window.addEventListener('hashchange', function() {
                                     <div class="col-md-4">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">Mobile No (Aadhaar Linked) *</label>
                                         <input type="text" name="mobile_number" class="form-control form-control-sm"
-                                            value="{{ profile.mobile_number|default:'' }}" maxlength="10" required>
+                                            value="{{ profile.mobile_number|default:'' }}" maxlength="10" pattern="[0-9]{10}" inputmode="numeric" required>
                                     </div>
 
                                     <div class="col-md-4">
@@ -1272,7 +1235,8 @@ window.addEventListener('hashchange', function() {
                                     <div class="col-md-3">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">Aadhaar No (12 Digit) *</label>
                                         <input type="text" name="aadhaar_number" class="form-control form-control-sm"
-                                            value="{{ profile.aadhaar_number|default:'' }}" maxlength="12" pattern="\d{12}" required>
+                                            value="{{ profile.aadhaar_number|default:'' }}" pattern="[2-9][0-9]{11}" inputmode="numeric"
+                                            data-pattern-error="Enter a 12-digit Aadhaar number starting with 2–9." required>
                                     </div>
                                     <div class="col-md-3">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">PAN Card No</label>
@@ -1285,10 +1249,10 @@ window.addEventListener('hashchange', function() {
                                             value="{{ profile.pmkisan_id|default:'' }}">
                                     </div>
                                     <!-- MSME Number -->
-                                    <div class="col-md-6">
+                                    <div class="col-md-6 {% if profile.farmer_type != 'company' %}d-none{% endif %}" data-company-only>
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1"
                                             style="font-size:11px;">
-                                            MSME / Udyam Registration No *
+                                            Udyam (MSME) Registration No *
                                         </label>
 
                                         <input
@@ -1298,6 +1262,8 @@ window.addEventListener('hashchange', function() {
                                             class="form-control form-control-sm text-uppercase"
                                             value="{{ profile.msme_number|default:'' }}"
                                             placeholder="Example: UDYAM-TN-00-0000000"
+                                            pattern="UDYAM-[A-Z]{2}-[0-9]{2}-[0-9]{7}"
+                                            data-pattern-error="Enter the Udyam registration number in the format UDYAM-XX-00-0000000."
                                         >
 
                                         <small class="text-muted">
@@ -1306,7 +1272,7 @@ window.addEventListener('hashchange', function() {
                                     </div>
 
                                     <!-- MSME Certificate -->
-                                    <div class="col-md-6">
+                                    <div class="col-md-6 {% if profile.farmer_type != 'company' %}d-none{% endif %}" data-company-only>
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1"
                                             style="font-size:11px;">
                                             MSME Certificate *
@@ -1316,6 +1282,7 @@ window.addEventListener('hashchange', function() {
                                             type="file"
                                             name="msme_certificate"
                                             id="msme_certificate"
+                                            data-has-certificate="{{ profile.msme_certificate|yesno:'true,false' }}"
                                             class="form-control form-control-sm"
                                             accept=".pdf,.jpg,.jpeg,.png"
                                         >
@@ -1384,7 +1351,7 @@ window.addEventListener('hashchange', function() {
                                         <select name="taluka" id="select_taluka" class="form-select form-select-sm" required {% if not profile.district_id %}disabled{% endif %}>
                                             <option value="">{% if profile.district_id %}Select Taluka{% else %}Select District First{% endif %}</option>
                                             {% for taluka in talukas %}
-                                            <option value="{{ taluka.name }}" {% if profile.taluka == taluka.name or profile.taluka == taluka.id|stringformat:"s" %}selected{% endif %}>{{ taluka.name }}</option>
+                                            <option value="{{ taluka.id }}" {% if profile.taluka == taluka.name or profile.taluka == taluka.id|stringformat:"s" %}selected{% endif %}>{{ taluka.name }}</option>
                                             {% endfor %}
                                         </select>
                                     </div>
@@ -1397,7 +1364,7 @@ window.addEventListener('hashchange', function() {
                                     <div class="col-md-6">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">Pincode (6 Digit) *</label>
                                         <input type="text" name="pincode" class="form-control form-control-sm"
-                                            value="{{ profile.pincode|default:'' }}" required maxlength="6" pattern="[0-9]{6}" inputmode="numeric">
+                                            value="{{ profile.pincode|default:'' }}" required maxlength="6" pattern="[1-9][0-9]{5}" inputmode="numeric">
                                     </div>
                                     <div class="col-12">
                                         <label class="text-muted text-uppercase fw-bold d-block mb-1" style="font-size:11px;">Farm / Residential Address *</label>
@@ -2736,8 +2703,62 @@ function deleteDocument(docId, docTitle) {
         }, 300);
     }
 
+    function showProfileFieldErrors(form, errors) {
+        let firstInvalid;
+        Object.entries(errors || {}).forEach(([name, messages]) => {
+            const field = form.querySelector('[name="' + CSS.escape(name) + '"]');
+            if (!field) return;
+            window.AgriValidate.showError(field, messages[0]);
+            firstInvalid ||= field;
+        });
+        if (!firstInvalid) return false;
+        firstInvalid.scrollIntoView({ block: 'center' });
+        const select2 = firstInvalid.nextElementSibling?.querySelector('.select2-selection');
+        (select2 || firstInvalid).focus();
+        return true;
+    }
+
+    function validateProfileFields(form) {
+        window.AgriValidate.clear(form);
+        const errors = {};
+        for (const field of form.elements) {
+            if (!field.name || !field.willValidate || field.disabled) continue;
+            if (field.name === 'msme_number') field.value = field.value.trim().toUpperCase();
+            if (field.name === 'aadhaar_number') field.value = field.value.trim();
+            if (field.required && field.type !== 'radio' && !field.value.trim()) {
+                errors[field.name] = ['This field is required.'];
+            } else if (!field.validity.valid) {
+                errors[field.name] = [field.validity.patternMismatch && field.dataset.patternError
+                    ? field.dataset.patternError : field.validationMessage];
+            }
+            if (field.name === 'msme_certificate' && field.files.length) {
+                const file = field.files[0];
+                if (!/\.(pdf|jpe?g|png)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
+                    errors[field.name] = ['Upload a PDF, JPG or PNG no larger than 10 MB.'];
+                }
+            }
+        }
+        if (form.id === 'personalInfoForm') {
+            if (form.elements.state.value && form.elements.district.disabled) {
+                errors.district = ['Districts are unavailable. Wait for loading or select the state again.'];
+            } else if (form.elements.district.value && form.elements.taluka.disabled) {
+                errors.taluka = ['Talukas are unavailable. Wait for loading or select the district again.'];
+            }
+        }
+        return !showProfileFieldErrors(form, errors);
+    }
+
+    function showProfileSaveError(form, data, fallback) {
+        if (data.field_errors) {
+            Swal.close();
+            if (showProfileFieldErrors(form, data.field_errors)) return;
+        }
+        Swal.fire('Error', data.error || data.message || fallback, 'error');
+    }
+
     function submitProfileUpdate() {
         const form = document.getElementById('profileUpdateForm');
+        if (!validateProfileFields(form)) return;
         const formData = new FormData(form);
 
         Swal.fire({
@@ -2767,7 +2788,7 @@ function deleteDocument(docId, docTitle) {
                     window.location.reload();
                 });
             } else {
-                Swal.fire('Error', data.error || data.message || "Failed to update profile", 'error');
+                showProfileSaveError(form, data, 'Failed to update profile.');
             }
         })
         .catch(error => {
@@ -2778,6 +2799,7 @@ function deleteDocument(docId, docTitle) {
 
     function submitManagerProfileUpdate() {
         const form = document.getElementById('managerEditForm');
+        if (!validateProfileFields(form)) return;
         const formData = new FormData(form);
 
         Swal.fire({
@@ -2807,7 +2829,7 @@ function deleteDocument(docId, docTitle) {
                     window.location.reload();
                 });
             } else {
-                Swal.fire('Error', data.error || data.message || "Failed to update manager profile", 'error');
+                showProfileSaveError(form, data, 'Failed to update manager profile.');
             }
         })
         .catch(error => {
@@ -2818,6 +2840,8 @@ function deleteDocument(docId, docTitle) {
 
     function submitPersonalInfoUpdate() {
         const form = document.getElementById('personalInfoForm');
+        toggleFarmerType();
+        if (!validateProfileFields(form)) return;
         const formData = new FormData(form);
 
         Swal.fire({
@@ -2847,7 +2871,7 @@ function deleteDocument(docId, docTitle) {
                     window.location.reload();
                 });
             } else {
-                Swal.fire('Error', data.error || data.message || "Failed to save KYC details", 'error');
+                showProfileSaveError(form, data, 'Failed to save KYC details.');
             }
         })
         .catch(error => {
@@ -3345,7 +3369,81 @@ function deleteDocument(docId, docTitle) {
         }).catch(() => {});
     }
 
-    function initiatePlanOrder(packageId, billingCycle, isRenewal) {
+    function openDowngradeFarmCropSelector(req, packageId, billingCycle, isRenewal) {
+        const lim = (v, suffix) => (v === null || v === undefined) ? 'Unlimited' : (v + (suffix || ''));
+        const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        let farmsHtml = '';
+        (req.farms || []).forEach(f => {
+            farmsHtml += `<div class="border rounded-3 p-2 mb-2 text-start">
+                <label class="d-flex align-items-center gap-2 mb-1 fw-semibold">
+                    <input type="checkbox" class="form-check-input dg-farm" data-id="${f.id}" data-area="${f.area}">
+                    <span>${esc(f.name)}</span><span class="badge bg-light text-dark border ms-auto">${f.area} Ac</span>
+                </label>
+                ${(f.crops || []).map(c => `<label class="d-flex align-items-center gap-2 ms-4 small">
+                    <input type="checkbox" class="form-check-input dg-crop" data-id="${c.id}" data-farm="${f.id}">
+                    <span>${esc(c.name)}</span><span class="text-muted ms-auto">${c.acreage} Ac</span></label>`).join('')}
+            </div>`;
+        });
+        Swal.fire({
+            title: 'Choose Farms & Crops to Keep',
+            width: '520px',
+            html: `<div class="small text-muted mb-2">New plan limits: <strong>${lim(req.max_lands, ' farms')}</strong> · <strong>${lim(req.max_crops, ' crops')}</strong> · <strong>${lim(req.max_acres, ' acres')}</strong></div>
+                <div id="dgCounter" class="small fw-semibold mb-2"></div>
+                <div style="max-height:300px;overflow:auto;">${farmsHtml}</div>
+                <div class="small text-muted mt-2">Unselected farms and crops become Inactive (View-Only) and are re-enabled automatically when you upgrade to a higher plan.</div>`,
+            showCancelButton: true,
+            confirmButtonText: 'Continue',
+            confirmButtonColor: '#63771F',
+            didOpen: () => {
+                const root = Swal.getHtmlContainer();
+                const farms = [...root.querySelectorAll('.dg-farm')];
+                const crops = [...root.querySelectorAll('.dg-crop')];
+                // Pre-select within limits
+                let nf = 0, nc = 0, area = 0;
+                farms.forEach(fc => {
+                    const a = parseFloat(fc.dataset.area) || 0;
+                    if ((req.max_lands == null || nf < req.max_lands) && (req.max_acres == null || area + a <= req.max_acres + 0.001)) {
+                        fc.checked = true; nf++; area += a;
+                        crops.filter(c => c.dataset.farm === fc.dataset.id).forEach(c => {
+                            if (req.max_crops == null || nc < req.max_crops) { c.checked = true; nc++; }
+                        });
+                    }
+                });
+                const refresh = () => {
+                    crops.forEach(c => {
+                        const pf = farms.find(f => f.dataset.id === c.dataset.farm);
+                        if (pf && !pf.checked) { c.checked = false; c.disabled = true; } else { c.disabled = false; }
+                    });
+                    const sf = farms.filter(f => f.checked);
+                    const sc = crops.filter(c => c.checked);
+                    const sa = sf.reduce((s, f) => s + (parseFloat(f.dataset.area) || 0), 0);
+                    const bad = (req.max_lands != null && sf.length > req.max_lands) || (req.max_crops != null && sc.length > req.max_crops) || (req.max_acres != null && sa > req.max_acres + 0.001);
+                    const el = root.querySelector('#dgCounter');
+                    el.className = 'small fw-semibold mb-2 ' + (bad ? 'text-danger' : 'text-success');
+                    el.textContent = `Farms ${sf.length}/${req.max_lands == null ? '∞' : req.max_lands} · Crops ${sc.length}/${req.max_crops == null ? '∞' : req.max_crops} · Area ${sa.toFixed(2)}/${req.max_acres == null ? '∞' : req.max_acres} Ac`;
+                };
+                root.addEventListener('change', refresh);
+                refresh();
+            },
+            preConfirm: () => {
+                const root = Swal.getHtmlContainer();
+                const sf = [...root.querySelectorAll('.dg-farm:checked')];
+                const sc = [...root.querySelectorAll('.dg-crop:checked')];
+                const sa = sf.reduce((s, f) => s + (parseFloat(f.dataset.area) || 0), 0);
+                if (req.max_lands != null && sf.length > req.max_lands) { Swal.showValidationMessage('Too many farms selected.'); return false; }
+                if (req.max_crops != null && sc.length > req.max_crops) { Swal.showValidationMessage('Too many crops selected.'); return false; }
+                if (req.max_acres != null && sa > req.max_acres + 0.001) { Swal.showValidationMessage('Selected farm area exceeds the plan limit.'); return false; }
+                if ((req.max_lands == null || req.max_lands >= 1) && sf.length === 0) { Swal.showValidationMessage('Select at least one farm.'); return false; }
+                return { farms: sf.map(f => parseInt(f.dataset.id)), crops: sc.map(c => parseInt(c.dataset.id)) };
+            }
+        }).then(res => {
+            if (res.isConfirmed && res.value) {
+                initiatePlanOrder(packageId, billingCycle, isRenewal, res.value.farms, res.value.crops);
+            }
+        });
+    }
+
+    function initiatePlanOrder(packageId, billingCycle, isRenewal, keepFarmIds, keepCropIds) {
         const useCycle = billingCycle || selectedCatalogCycle || 'monthly';
         Swal.fire({
             title: 'Connecting to Payment Gateway...',
@@ -3354,6 +3452,15 @@ function deleteDocument(docId, docTitle) {
             didOpen: () => { Swal.showLoading(); }
         });
 
+        const payload = {
+            action: 'initiate',
+            package_id: packageId,
+            billing_cycle: useCycle,
+            is_renewal: Boolean(isRenewal)
+        };
+        if (Array.isArray(keepFarmIds)) payload.keep_farm_ids = keepFarmIds;
+        if (Array.isArray(keepCropIds)) payload.keep_crop_ids = keepCropIds;
+
         fetch("{% url 'farmer-switch-plan' %}", {
             method: 'POST',
             headers: {
@@ -3361,16 +3468,15 @@ function deleteDocument(docId, docTitle) {
                 'X-CSRFToken': '{{ csrf_token }}',
                 'X-Requested-With': 'XMLHttpRequest'
             },
-            body: JSON.stringify({
-                action: 'initiate',
-                package_id: packageId,
-                billing_cycle: useCycle,
-                is_renewal: Boolean(isRenewal)
-            })
+            body: JSON.stringify(payload)
         })
         .then(response => response.json())
         .then(data => {
             Swal.close();
+            if (data.requires_selection) {
+                openDowngradeFarmCropSelector(data, packageId, useCycle, isRenewal);
+                return;
+            }
             if (data.success) {
                 if (data.amount === 0) {
                     verifySwitchPayment({
@@ -3491,62 +3597,57 @@ function deleteDocument(docId, docTitle) {
         const stateSelect = document.getElementById('select_state');
         const districtSelect = document.getElementById('select_district');
         const talukaSelect = document.getElementById('select_taluka');
+        if (!stateSelect || !districtSelect || !talukaSelect) return;
 
-        if (stateSelect && districtSelect) {
-            stateSelect.addEventListener('change', function () {
-                const stateId = this.value;
-                districtSelect.innerHTML = '<option value="">Loading districts...</option>';
-                districtSelect.disabled = true;
-                if (talukaSelect) {
-                    talukaSelect.innerHTML = '<option value="">Select District First</option>';
-                    talukaSelect.disabled = true;
-                }
-
-                if (!stateId) {
-                    districtSelect.innerHTML = '<option value="">Select State First</option>';
-                    return;
-                }
-
-                fetch('/farmer/farms/get_districts/?state_id=' + stateId)
-                    .then(res => res.json())
-                    .then(data => {
-                        districtSelect.innerHTML = '<option value="">Select District</option>';
-                        (data.districts || []).forEach(d => {
-                            districtSelect.innerHTML += `<option value="${d.id}">${d.name}</option>`;
-                        });
-                        districtSelect.disabled = false;
-                    })
-                    .catch(() => {
-                        districtSelect.innerHTML = '<option value="">Error loading</option>';
-                    });
-            });
+        let districtsRequest;
+        let talukasRequest;
+        function sync(select) {
+            if (window.jQuery) $(select).trigger('change.select2');
         }
-
-        if (districtSelect && talukaSelect) {
-            districtSelect.addEventListener('change', function () {
-                const districtId = this.value;
-                talukaSelect.innerHTML = '<option value="">Loading taluks...</option>';
-                talukaSelect.disabled = true;
-
-                if (!districtId) {
-                    talukaSelect.innerHTML = '<option value="">Select District First</option>';
-                    return;
-                }
-
-                fetch('/farmer/farms/get_taluks/?district_id=' + districtId)
-                    .then(res => res.json())
-                    .then(data => {
-                        talukaSelect.innerHTML = '<option value="">Select Taluka</option>';
-                        (data.taluks || []).forEach(t => {
-                            talukaSelect.innerHTML += `<option value="${t.name}">${t.name}</option>`;
-                        });
-                        talukaSelect.disabled = false;
-                    })
-                    .catch(() => {
-                        talukaSelect.innerHTML = '<option value="">Error loading</option>';
-                    });
-            });
+        function reset(select, placeholder, disabled = true) {
+            select.replaceChildren(new Option(placeholder, ''));
+            select.disabled = disabled;
+            window.AgriValidate.clearError(select);
+            sync(select);
         }
+        async function load(select, url, key, label, request) {
+            reset(select, 'Loading ' + label.toLowerCase() + '…');
+            try {
+                const response = await fetch(url, { signal: request.signal });
+                if (!response.ok) throw new Error('Location request failed');
+                const data = await response.json();
+                if (request.signal.aborted) return;
+                const locations = data[key] || [];
+                reset(select, locations.length ? 'Select ' + label : 'No ' + label.toLowerCase() + ' options');
+                locations.forEach(location => select.add(new Option(location.name, location.id)));
+                select.disabled = false;
+                sync(select);
+            } catch (error) {
+                if (!request.signal.aborted) reset(select, 'Unable to load ' + label.toLowerCase());
+            }
+        }
+        stateSelect.addEventListener('change', function () {
+            districtsRequest?.abort();
+            talukasRequest?.abort();
+            reset(talukaSelect, 'Select District First');
+            if (!this.value) {
+                reset(districtSelect, 'Select State First');
+                return;
+            }
+            districtsRequest = new AbortController();
+            load(districtSelect, "{% url 'farm_get_districts' %}?state_id=" + encodeURIComponent(this.value),
+                 'districts', 'District', districtsRequest);
+        });
+        districtSelect.addEventListener('change', function () {
+            talukasRequest?.abort();
+            if (!this.value) {
+                reset(talukaSelect, 'Select District First');
+                return;
+            }
+            talukasRequest = new AbortController();
+            load(talukaSelect, "{% url 'farm_get_taluks' %}?district_id=" + encodeURIComponent(this.value),
+                 'taluks', 'Taluka', talukasRequest);
+        });
     });
 </script>
 

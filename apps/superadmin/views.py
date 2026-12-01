@@ -55,8 +55,10 @@ def ajax_get_states(request):
     if country_id:
         states = State.objects.filter(country_id=country_id).values('id', 'name').order_by('name')
         return JsonResponse(list(states), safe=False)
-    # Return all states if country_id is omitted or empty
-    states = State.objects.all().values('id', 'name').order_by('name')
+    # Return India states if country_id is omitted or empty
+    states = State.objects.filter(country__name__iexact='India').values('id', 'name').order_by('name')
+    if not states.exists():
+        states = State.objects.all().values('id', 'name').order_by('name')
     return JsonResponse(list(states), safe=False)
 
 def ajax_get_cities(request):
@@ -104,7 +106,7 @@ from django.contrib.auth.models import User
 from rest_framework.authtoken.models import Token
 
 from auth.models import Profile
-from auth.portals import admin_users, is_admin_user
+from auth.portals import admin_users, is_admin_user, is_primary_admin
 
 
 def get_admin_actor_name(request):
@@ -387,13 +389,17 @@ def dashboard(request):
     import json
     import re
     from django.db.models import Sum, Count
+    from django.utils import timezone
     from apps.superadmin.models import State, Subscription, Package
     from auth.models import Profile
     from apps.farmer.models import Farm, FarmerStaff, FarmerCustomer, FarmerVendor, LedgerTransaction
 
+    now = timezone.now()
+    curr_year = now.year
+
     farmers_qs = Profile.objects.filter(role='farmer').select_related('user', 'state', 'district').order_by('-id')
     total_farmers = farmers_qs.count()
-    active_farmers = farmers_qs.filter(status__in=['1', 'Active', 'active']).count() or total_farmers
+    active_farmers = farmers_qs.filter(status__iexact='Active').count()
 
     farms_qs = Farm.objects.select_related('crop_type', 'farmer', 'farmer__user', 'district')
     total_farms = farms_qs.count()
@@ -416,7 +422,8 @@ def dashboard(request):
     total_mrr = Subscription.objects.filter(subscription_status__iexact='active').aggregate(Sum('monthly_amount'))['monthly_amount__sum'] or 0
     total_packages = Package.objects.count()
 
-    active_states = State.objects.filter(country__name__iexact='India').count() or State.objects.count()
+    # Dynamic states and districts where registered farmers actually exist
+    active_states = Profile.objects.filter(role='farmer', state__isnull=False).values('state').distinct().count()
     active_districts = Profile.objects.filter(role='farmer', district__isnull=False).values('district').distinct().count()
 
     total_staff = FarmerStaff.objects.count()
@@ -436,23 +443,27 @@ def dashboard(request):
     except Exception:
         recent_notifications = []
 
-    # Package distribution for donut chart
+    # Package distribution for donut chart - purely real data
     pkg_distribution = list(Subscription.objects.values('package__name').annotate(count=Count('id')).order_by('-count'))
-    pkg_labels = [p['package__name'] or 'Standard' for p in pkg_distribution] if pkg_distribution else ['Standard Plan', 'Premium Plan', 'Basic Plan']
-    pkg_series = [p['count'] for p in pkg_distribution] if pkg_distribution else [1, 1, 1]
+    pkg_labels = [p['package__name'] or 'Standard' for p in pkg_distribution] if pkg_distribution else []
+    pkg_series = [p['count'] for p in pkg_distribution] if pkg_distribution else []
 
-    # Crop Distribution for Radial/Bar chart
-    if not crop_counts:
-        crop_counts = {'Paddy': 12.5, 'Sugarcane': 8.0, 'Cotton': 6.2, 'Vegetables': 4.5}
-    crop_labels = list(crop_counts.keys())[:5]
-    crop_series = [round(v, 1) for v in list(crop_counts.values())[:5]]
+    # Crop Distribution for Radial/Bar chart - purely real data
+    crop_labels = list(crop_counts.keys())[:5] if crop_counts else []
+    crop_series = [round(v, 1) for v in list(crop_counts.values())[:5]] if crop_counts else []
 
-    # Monthly Trends (12 months)
+    # Monthly Trends (12 months of current year) - purely real data
     months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-    farmer_trend = [max(0, total_farmers - 2), max(0, total_farmers - 1), total_farmers, total_farmers, total_farmers, total_farmers, total_farmers, total_farmers, total_farmers, total_farmers, total_farmers, total_farmers]
-    sub_trend = [max(0, total_subscriptions - 1), total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions, total_subscriptions]
+    farmer_trend = []
+    sub_trend = []
+    for m in range(1, 13):
+        f_cnt = Profile.objects.filter(role='farmer', created_at__year=curr_year, created_at__month=m).count()
+        s_cnt = Subscription.objects.filter(created_at__year=curr_year, created_at__month=m).count()
+        farmer_trend.append(f_cnt)
+        sub_trend.append(s_cnt)
 
     context = {
+        'current_year': curr_year,
         'total_farmers': total_farmers,
         'active_farmers': active_farmers,
         'total_farms': total_farms,
@@ -493,6 +504,9 @@ def manage_farmer(request):
         action = request.POST.get("action")
         try:
             if action == "create":
+                if not is_primary_admin(request.user) or not is_admin_user(request.user):
+                    from django.http import HttpResponseForbidden
+                    return HttpResponseForbidden("Only a super admin can add a farmer here.")
                 full_name = (request.POST.get("full_name") or "").strip()
                 phone = (request.POST.get("phone") or "").strip()
                 email = (request.POST.get("email") or "").strip()
@@ -533,61 +547,19 @@ def manage_farmer(request):
                     if t_obj:
                         taluk_name = t_obj.name
 
-                from django.db import transaction
-
-                if email and (User.objects.filter(email__iexact=email).exists() or Profile.objects.filter(email__iexact=email).exists()):
-                    messages.error(request, f"A user with email '{email}' already exists.")
+                from apps.superadmin.phone_utils import register_admin_farmer
+                try:
+                    profile = register_admin_farmer(phone, full_name, email, state_id, district_id, taluk_name, pincode, status)
+                except ValueError as exc:
+                    messages.error(request, str(exc))
                     return redirect('manage_farmer')
-
-                from apps.superadmin.phone_utils import check_mobile_already_exists
-                is_phone_taken, phone_err = check_mobile_already_exists(phone)
-                if is_phone_taken:
-                    messages.error(request, phone_err)
-                    return redirect('manage_farmer')
-
-                if User.objects.filter(username=phone).exists():
-                    existing_user = User.objects.get(username=phone)
-                    if not hasattr(existing_user, 'profile'):
-                        with transaction.atomic():
-                            profile, _ = Profile.objects.get_or_create(user=existing_user)
-                            profile.role = 'farmer'
-                            profile.mobile_number = phone
-                            if email: profile.email = email
-                            if state_id: profile.state_id = state_id
-                            if district_id: profile.district_id = district_id
-                            if taluk_name: profile.taluka = taluk_name
-                            profile.pincode = pincode
-                            if status: profile.status = status
-                            profile.save()
-                            if full_name:
-                                existing_user.first_name = full_name
-                                existing_user.save()
-                        messages.success(request, "Farmer registered successfully!")
-                    else:
-                        messages.error(request, "A user with this phone number already exists.")
-                else:
+                if profile.email:
                     try:
-                        with transaction.atomic():
-                            user = User.objects.create_user(username=phone, first_name=full_name, email=email or None, password=phone)
-                            profile, _ = Profile.objects.get_or_create(user=user)
-                            profile.role = 'farmer'
-                            profile.mobile_number = phone
-                            if email: profile.email = email
-                            if state_id: profile.state_id = state_id
-                            if district_id: profile.district_id = district_id
-                            if taluk_name: profile.taluka = taluk_name
-                            profile.pincode = pincode
-                            if status: profile.status = status
-                            profile.save()
-                        try:
-                            if profile.email:
-                                from apps.superadmin.email_utils import send_welcome_email
-                                send_welcome_email(profile, request=request)
-                        except Exception as e:
-                            print(f"[Email Trigger Error - Welcome]: {e}")
-                        messages.success(request, "Farmer registered successfully!")
-                    except Exception as e:
-                        messages.error(request, f"Failed to register farmer: {str(e)}")
+                        from apps.superadmin.email_utils import send_welcome_email
+                        send_welcome_email(profile, request=request)
+                    except Exception as exc:
+                        print(f"[Email Trigger Error - Welcome]: {exc}")
+                messages.success(request, "Farmer registered successfully!")
 
             elif action == "update":
                 farmer_id = request.POST.get("farmer_id")
@@ -638,7 +610,8 @@ def manage_farmer(request):
                     is_phone_taken, phone_err = check_mobile_already_exists(
                         phone,
                         exclude_user_id=user.id,
-                        exclude_profile_id=profile.id
+                        exclude_profile_id=profile.id,
+                        allow_staff=True
                     )
                     if is_phone_taken:
                         messages.error(request, phone_err)
@@ -821,6 +794,7 @@ def manage_farmer(request):
         farmer.sub_details = get_farmer_subscription_details(farmer)
 
     return render(request, "superadmin/farmers/manage_farmers.html", {
+        "can_create_farmer": is_admin_user(request.user) and is_primary_admin(request.user),
         "states": states,
         "farmers": farmers,
         "unique_districts": unique_districts
@@ -1552,7 +1526,12 @@ def ajax_quick_add_crop(request):
             if crop_type_id:
                 crop_type = CropType.objects.filter(id=crop_type_id).first()
             if not crop_type:
-                crop_type = CropType.objects.first()
+                crop_type = CropType.objects.filter(is_active=True).first() or CropType.objects.first()
+            if not crop_type:
+                crop_type, _ = CropType.objects.get_or_create(
+                    name="General",
+                    defaults={"is_active": True},
+                )
 
             crop, created = get_or_reactivate_master(
                 Crop,
@@ -1567,6 +1546,118 @@ def ajax_quick_add_crop(request):
             return JsonResponse({"success": False, "error": str(e)})
     return JsonResponse({"success": False, "error": "Invalid request method."})
 
+
+def _parse_crop_price(raw_price):
+    """Parse a crop price input into a formatted string and non-negative float."""
+    cleaned = str(raw_price or "").replace(",", "").strip()
+    if not cleaned:
+        return "0", 0.0
+    try:
+        val = max(0.0, float(cleaned))
+    except (TypeError, ValueError):
+        return "0", 0.0
+    formatted = str(int(val)) if val == int(val) else f"{val:.2f}".rstrip("0").rstrip(".")
+    return formatted, val
+
+
+def _build_available_crops_from_post(request, existing_crops=None):
+    """Build deduplicated available_crops list from POST arrays while preserving price history."""
+    existing_by_key = {}
+    for item in (existing_crops or []):
+        if isinstance(item, dict) and item.get("name"):
+            existing_by_key[str(item["name"]).strip().lower()] = item
+        elif isinstance(item, str) and item.strip():
+            existing_by_key[item.strip().lower()] = {
+                "name": item.strip(),
+                "price": "0",
+                "prev_price": "0",
+                "unit": "Quintal",
+                "price_history": [],
+            }
+
+    crop_names = request.POST.getlist("crop_name[]")
+    crop_prices = request.POST.getlist("crop_price[]")
+    crop_units = request.POST.getlist("crop_unit[]")
+
+    parsed_by_key = {}
+    for i, raw_name in enumerate(crop_names):
+        c_name = (raw_name or "").strip()
+        if not c_name:
+            continue
+
+        raw_price = crop_prices[i] if i < len(crop_prices) else "0"
+        c_price, price_num = _parse_crop_price(raw_price)
+
+        c_unit = (crop_units[i] if i < len(crop_units) else "").strip() or "Quintal"
+        key = c_name.lower()
+        existing = existing_by_key.get(key)
+
+        if existing:
+            old_price_str, old_price_num = _parse_crop_price(existing.get("price", c_price))
+            prev_price = old_price_str if old_price_str != c_price else existing.get("prev_price", old_price_str)
+            hist = list(existing.get("price_history") or [])
+            if old_price_str != c_price and price_num > 0:
+                if not hist and old_price_num > 0:
+                    hist.append(old_price_num)
+                hist.append(price_num)
+                hist = hist[-10:]
+        else:
+            prev_price = c_price
+            hist = [price_num] if price_num > 0 else []
+
+        parsed_by_key[key] = {
+            "name": c_name,
+            "price": c_price,
+            "prev_price": prev_price,
+            "unit": c_unit,
+            "price_history": hist,
+        }
+
+    return list(parsed_by_key.values())
+
+
+def _sync_terminal_pricing_models(terminal, available_crops, *, prune_removed=False):
+    """Synchronize DepotTerminal JSON crop entries with MarketPriceIndex, DepotCropPricing, and DailyPriceHistory."""
+    try:
+        from django.utils import timezone
+        from apps.superadmin.models import DailyPriceHistory, DepotCropPricing, MarketPriceIndex
+
+        today_d = timezone.localdate()
+        active_names_lower = set()
+        for c_item in available_crops:
+            if not isinstance(c_item, dict) or not c_item.get("name"):
+                continue
+            c_n = c_item["name"].strip()
+            active_names_lower.add(c_n.lower())
+            _, c_p = _parse_crop_price(c_item.get("price", 0))
+            if c_p > 0:
+                c_idx = MarketPriceIndex.objects.filter(crop_name__iexact=c_n).first()
+                if not c_idx:
+                    c_idx = MarketPriceIndex.objects.create(
+                        crop_name=c_n,
+                        base_price=c_p,
+                        unit=c_item.get("unit", "Quintal") or "Quintal",
+                    )
+                DepotCropPricing.objects.update_or_create(
+                    depot=terminal,
+                    crop_index=c_idx,
+                    defaults={"terminal_rate": c_p},
+                )
+                DailyPriceHistory.objects.update_or_create(
+                    depot=terminal,
+                    crop_index=c_idx,
+                    date=today_d,
+                    defaults={"price": c_p},
+                )
+
+        if prune_removed:
+            for pricing in DepotCropPricing.objects.filter(depot=terminal).select_related("crop_index"):
+                if pricing.crop_index.crop_name.strip().lower() not in active_names_lower:
+                    pricing.delete()
+    except Exception:
+        pass
+
+
 def manage_market(request):
     import json
 
@@ -1576,40 +1667,20 @@ def manage_market(request):
         action = request.POST.get("action")
 
         if action == "create":
-            name = request.POST.get("name")
-            location = request.POST.get("address")
-            distance = request.POST.get("distance")
-            district = request.POST.get("district")
-            demand_level = request.POST.get("demand")
-            contact_person = request.POST.get("manager")
-            contact_phone = request.POST.get("phone")
+            name = (request.POST.get("name") or "").strip()
+            location = (request.POST.get("address") or "").strip()
+            distance = request.POST.get("distance") or 0
+            district = request.POST.get("district") or ""
+            demand_level = request.POST.get("demand") or "Medium"
+            contact_person = (request.POST.get("manager") or "").strip()
+            contact_phone = (request.POST.get("phone") or "").strip()
 
-            crop_names = request.POST.getlist("crop_name[]")
-            crop_prices = request.POST.getlist("crop_price[]")
-            crop_units = request.POST.getlist("crop_unit[]")
-
-            available_crops = []
-            for i in range(len(crop_names)):
-                c_name = crop_names[i].strip()
-                if not c_name:  # skip blank rows
-                    continue
-                c_price = crop_prices[i].strip() if i < len(crop_prices) else "0"
-                if not c_price:
-                    c_price = "0"
-                c_unit = crop_units[i].strip() if i < len(crop_units) else "Quintal"
-                if not c_unit:
-                    c_unit = "Quintal"
-                available_crops.append({
-                    "name": c_name,
-                    "price": c_price,
-                    "prev_price": c_price,
-                    "unit": c_unit
-                })
+            available_crops = _build_available_crops_from_post(request)
 
             custom_crops_str = request.POST.get("custom_crops_json", "[]")
             try:
                 custom_crops = json.loads(custom_crops_str)
-            except:
+            except Exception:
                 custom_crops = []
 
             terminal = DepotTerminal.objects.create(
@@ -1623,125 +1694,36 @@ def manage_market(request):
                 available_crops=available_crops,
                 custom_crops=custom_crops
             )
-            try:
-                from apps.superadmin.models import MarketPriceIndex, DepotCropPricing, DailyPriceHistory
-                from django.utils import timezone
-                today_d = timezone.localdate()
-                for c_item in available_crops:
-                    if isinstance(c_item, dict) and c_item.get('name'):
-                        c_n = c_item.get('name')
-                        c_p = float(c_item.get('price', 0) or 0)
-                        if c_p > 0:
-                            c_idx = MarketPriceIndex.objects.filter(crop_name__iexact=c_n).first()
-                            if not c_idx:
-                                c_idx = MarketPriceIndex.objects.create(crop_name=c_n, base_price=c_p, unit=c_item.get('unit', 'Kg'))
-                            DepotCropPricing.objects.update_or_create(
-                                depot=terminal,
-                                crop_index=c_idx,
-                                defaults={'terminal_rate': c_p}
-                            )
-                            DailyPriceHistory.objects.update_or_create(
-                                depot=terminal,
-                                crop_index=c_idx,
-                                date=today_d,
-                                defaults={'price': c_p}
-                            )
-            except Exception:
-                pass
+            _sync_terminal_pricing_models(terminal, available_crops, prune_removed=False)
             messages.success(request, "Hub Buyer created successfully!")
             return redirect('manage_market')
 
         elif action == "update":
             terminal_id = request.POST.get("terminal_id")
             if terminal_id:
-                terminal = DepotTerminal.objects.get(id=terminal_id)
-                terminal.name = request.POST.get("name")
-                terminal.location = request.POST.get("address")
-                terminal.distance_km = request.POST.get("distance")
-                terminal.district = request.POST.get("district")
-                terminal.demand_level = request.POST.get("demand")
-                terminal.contact_person = request.POST.get("manager")
-                terminal.contact_phone = request.POST.get("phone")
+                terminal = get_object_or_404(DepotTerminal, id=terminal_id)
+                terminal.name = (request.POST.get("name") or "").strip()
+                terminal.location = (request.POST.get("address") or "").strip()
+                terminal.distance_km = request.POST.get("distance") or 0
+                terminal.district = request.POST.get("district") or ""
+                terminal.demand_level = request.POST.get("demand") or "Medium"
+                terminal.contact_person = (request.POST.get("manager") or "").strip()
+                terminal.contact_phone = (request.POST.get("phone") or "").strip()
 
-                crop_names = request.POST.getlist("crop_name[]")
-                crop_prices = request.POST.getlist("crop_price[]")
-                crop_units = request.POST.getlist("crop_unit[]")
-
-                existing_crops = {}
-                if terminal.available_crops:
-                    for c in terminal.available_crops:
-                        if isinstance(c, dict):
-                            existing_crops[c.get('name')] = c
-                        else:
-                            existing_crops[c] = {'name': c, 'price': 0, 'prev_price': 0, 'unit': 'Quintal'}
-
-                available_crops = []
-                for i in range(len(crop_names)):
-                    c_name = crop_names[i].strip()
-                    if not c_name:  # skip blank rows
-                        continue
-                    c_price = crop_prices[i].strip() if i < len(crop_prices) else "0"
-                    if not c_price:
-                        c_price = "0"
-                    c_unit = crop_units[i].strip() if i < len(crop_units) else "Quintal"
-                    if not c_unit:
-                        c_unit = "Quintal"
-
-                    prev_price = c_price
-                    if c_name in existing_crops:
-                        old_price = existing_crops[c_name].get('price', c_price)
-                        if str(old_price) != str(c_price):
-                            prev_price = old_price
-                        else:
-                            prev_price = existing_crops[c_name].get('prev_price', old_price)
-                        # preserve price history
-
-                    hist = []
-                    if c_name in existing_crops:
-                        hist = existing_crops[c_name].get('price_history', [])
-
-                    available_crops.append({
-                        "name": c_name,
-                        "price": c_price,
-                        "prev_price": prev_price,
-                        "unit": c_unit,
-                        "price_history": hist
-                    })
-
+                available_crops = _build_available_crops_from_post(
+                    request,
+                    existing_crops=terminal.available_crops or [],
+                )
                 terminal.available_crops = available_crops
 
                 custom_crops_str = request.POST.get("custom_crops_json", "[]")
                 try:
                     terminal.custom_crops = json.loads(custom_crops_str)
-                except:
+                except Exception:
                     terminal.custom_crops = []
 
                 terminal.save()
-                try:
-                    from apps.superadmin.models import MarketPriceIndex, DepotCropPricing, DailyPriceHistory
-                    from django.utils import timezone
-                    today_d = timezone.localdate()
-                    for c_item in available_crops:
-                        if isinstance(c_item, dict) and c_item.get('name'):
-                            c_n = c_item.get('name')
-                            c_p = float(c_item.get('price', 0) or 0)
-                            if c_p > 0:
-                                c_idx = MarketPriceIndex.objects.filter(crop_name__iexact=c_n).first()
-                                if not c_idx:
-                                    c_idx = MarketPriceIndex.objects.create(crop_name=c_n, base_price=c_p, unit=c_item.get('unit', 'Kg'))
-                                DepotCropPricing.objects.update_or_create(
-                                    depot=terminal,
-                                    crop_index=c_idx,
-                                    defaults={'terminal_rate': c_p}
-                                )
-                                DailyPriceHistory.objects.update_or_create(
-                                    depot=terminal,
-                                    crop_index=c_idx,
-                                    date=today_d,
-                                    defaults={'price': c_p}
-                                )
-                except Exception:
-                    pass
+                _sync_terminal_pricing_models(terminal, available_crops, prune_removed=True)
                 messages.success(request, "Hub Buyer updated successfully!")
             return redirect('manage_market')
 
@@ -1752,12 +1734,52 @@ def manage_market(request):
                 messages.success(request, "Hub Buyer deleted successfully!")
             return redirect('manage_market')
 
-    terminals = DepotTerminal.objects.all().order_by('-id')
+    terminals = list(DepotTerminal.objects.all().order_by('-id'))
     from apps.superadmin.models import City, Crop, CropType, ExpenseUnit
-    all_crops = Crop.objects.filter(is_active=True)
-    crop_types = CropType.objects.filter(is_active=True)
-    cities = City.objects.filter(state__name__icontains='Tamil Nadu').order_by('name')
-    units = ExpenseUnit.objects.filter(is_active=True).order_by('name')
+    all_crops = list(Crop.objects.filter(is_active=True).order_by('name'))
+    crop_types = CropType.objects.filter(is_active=True).order_by('name')
+    cities = list(City.objects.filter(state__name__icontains='Tamil Nadu').order_by('name'))
+    units = list(ExpenseUnit.objects.filter(is_active=True).order_by('name'))
+
+    known_crop_names = {c.name for c in all_crops}
+    known_unit_names = {u.name for u in units} if units else {'Quintal', 'Kg', 'Ton', 'Bag'}
+    known_city_names = {c.name for c in cities}
+
+    for terminal in terminals:
+        extra_crops = []
+        extra_units = []
+        seen_c = set()
+        seen_u = set()
+        initial_crops_payload = []
+        for item in (terminal.available_crops or []):
+            if isinstance(item, dict):
+                c_name = (item.get('name') or '').strip()
+                c_price = str(item.get('price') if item.get('price') is not None else '')
+                c_unit = (item.get('unit') or '').strip() or 'Quintal'
+            else:
+                c_name = str(item).strip()
+                c_price = ''
+                c_unit = 'Quintal'
+            if c_name:
+                if c_name not in known_crop_names and c_name not in seen_c:
+                    extra_crops.append(c_name)
+                    seen_c.add(c_name)
+                if c_unit and c_unit not in known_unit_names and c_unit not in seen_u:
+                    extra_units.append(c_unit)
+                    seen_u.add(c_unit)
+                initial_crops_payload.append({
+                    'name': c_name,
+                    'price': c_price,
+                    'unit': c_unit,
+                })
+        terminal.extra_crop_names = extra_crops
+        terminal.extra_unit_names = extra_units
+        terminal.initial_crops_json = json.dumps(initial_crops_payload)
+        terminal.extra_district = (
+            terminal.district
+            if terminal.district and terminal.district not in known_city_names
+            else ''
+        )
 
     return render(request, "superadmin/market/manage_market.html", {
         "terminals": terminals,
@@ -2358,66 +2380,76 @@ def manage_nearby(request):
 def ajax_quick_add_guideline_category(request):
     from django.http import JsonResponse
     from apps.superadmin.models import GuidelineCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
 
     if request.method == "POST":
-        name = request.POST.get("name", "").strip()
+        name = normalize_master_name(request.POST.get("name", ""))
         if not name:
             return JsonResponse({"success": False, "error": "Category name cannot be empty."})
         obj, created = get_or_reactivate_master(GuidelineCategory,
             name=name,
             defaults={"description": f"Auto-created category: {name}", "is_active": True}
         )
-        if not obj.is_active:
-            obj.is_active = True
-            obj.save()
+        if not created:
+            return duplicate_master_response("Category", obj)
         return JsonResponse({"success": True, "id": obj.id, "name": obj.name, "created": created})
     return JsonResponse({"success": False, "error": "Invalid request."})
 
-def ajax_quick_delete_guideline_category(request):
+def _ajax_quick_delete_master(request, model, item_type, label):
     from django.http import JsonResponse
-    from apps.superadmin.models import GuidelineCategory
+    from apps.farmer.deletion_rules import master_item_delete_block_reason
 
-    if request.method == "POST":
-        item_id = request.POST.get("item_id")
-        name = request.POST.get("name", "").strip()
-        if item_id:
-            GuidelineCategory.objects.filter(id=item_id).delete()
-            return JsonResponse({"success": True, "id": item_id})
-        elif name:
-            GuidelineCategory.objects.filter(name__iexact=name).delete()
-            return JsonResponse({"success": True, "name": name})
-    return JsonResponse({"success": False, "error": "Invalid request."})
+    if request.method != "POST":
+        return JsonResponse({"success": False, "error": "Invalid request."})
+
+    item_id = request.POST.get("item_id")
+    name = request.POST.get("name", "").strip()
+    obj = None
+    if item_id:
+        obj = model.objects.filter(id=item_id).first()
+    elif name:
+        obj = model.objects.filter(name__iexact=name).first()
+
+    if not obj:
+        return JsonResponse({"success": False, "error": f"{label} not found."})
+
+    block_reason = master_item_delete_block_reason(item_type, obj, obj.name)
+    if block_reason:
+        return JsonResponse({"success": False, "error": block_reason})
+
+    deleted_id = obj.id
+    deleted_name = obj.name
+    obj.delete()
+    return JsonResponse({"success": True, "id": deleted_id, "name": deleted_name})
+
+
+def ajax_quick_delete_guideline_category(request):
+    from apps.superadmin.models import GuidelineCategory
+    return _ajax_quick_delete_master(request, GuidelineCategory, "guideline_category", "Farming Section")
+
 
 def ajax_quick_add_service_class(request):
     from django.http import JsonResponse
     from django.views.decorators.csrf import csrf_exempt
     from apps.superadmin.models import LocationCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
 
     if request.method == "POST":
-        name = request.POST.get("name", "").strip()
+        name = normalize_master_name(request.POST.get("name", ""))
         if not name:
             return JsonResponse({"success": False, "error": "Service Class name cannot be empty."})
         obj, created = get_or_reactivate_master(LocationCategory,
             name=name,
             defaults={"description": f"Auto-created service class: {name}", "is_active": True}
         )
+        if not created:
+            return duplicate_master_response("Service Class", obj)
         return JsonResponse({"success": True, "id": obj.id, "name": obj.name})
     return JsonResponse({"success": False, "error": "Invalid request."})
 
 def ajax_quick_delete_service_class(request):
-    from django.http import JsonResponse
     from apps.superadmin.models import LocationCategory
-
-    if request.method == "POST":
-        item_id = request.POST.get("item_id")
-        name = request.POST.get("name", "").strip()
-        if item_id:
-            LocationCategory.objects.filter(id=item_id).delete()
-            return JsonResponse({"success": True, "id": item_id})
-        elif name:
-            LocationCategory.objects.filter(name__iexact=name).delete()
-            return JsonResponse({"success": True, "name": name})
-    return JsonResponse({"success": False, "error": "Invalid request."})
+    return _ajax_quick_delete_master(request, LocationCategory, "service_class", "Location Type")
 
 
 # -------------------------
@@ -2426,92 +2458,68 @@ def ajax_quick_delete_service_class(request):
 def ajax_quick_add_designation(request):
     from django.http import JsonResponse
     from apps.superadmin.models import Designation
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
 
     if request.method == "POST":
-        name = request.POST.get("name", "").strip()
+        name = normalize_master_name(request.POST.get("name", ""))
         if not name:
             return JsonResponse({"success": False, "error": "Designation name cannot be empty."})
         obj, created = get_or_reactivate_master(Designation,
             name=name,
             defaults={"description": f"Auto-created designation: {name}", "is_active": True}
         )
+        if not created:
+            return duplicate_master_response("Designation", obj)
         return JsonResponse({"success": True, "id": obj.id, "name": obj.name})
     return JsonResponse({"success": False, "error": "Invalid request."})
 
 def ajax_quick_delete_designation(request):
-    from django.http import JsonResponse
     from apps.superadmin.models import Designation
-
-    if request.method == "POST":
-        item_id = request.POST.get("item_id")
-        name = request.POST.get("name", "").strip()
-        if item_id:
-            Designation.objects.filter(id=item_id).delete()
-            return JsonResponse({"success": True, "id": item_id})
-        elif name:
-            Designation.objects.filter(name__iexact=name).delete()
-            return JsonResponse({"success": True, "name": name})
-    return JsonResponse({"success": False, "error": "Invalid request."})
+    return _ajax_quick_delete_master(request, Designation, "designation", "Designation")
 
 def ajax_quick_add_worker_skill(request):
     from django.http import JsonResponse
     from apps.superadmin.models import ManPowerWorkType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
 
     if request.method == "POST":
-        name = request.POST.get("name", "").strip()
+        name = normalize_master_name(request.POST.get("name", ""))
         if not name:
             return JsonResponse({"success": False, "error": "Skill name cannot be empty."})
         obj, created = get_or_reactivate_master(ManPowerWorkType,
             name=name,
             defaults={"description": f"Auto-created skill: {name}", "is_active": True}
         )
+        if not created:
+            return duplicate_master_response("Skill", obj)
         return JsonResponse({"success": True, "id": obj.id, "name": obj.name})
     return JsonResponse({"success": False, "error": "Invalid request."})
 
 def ajax_quick_delete_worker_skill(request):
-    from django.http import JsonResponse
     from apps.superadmin.models import ManPowerWorkType
-
-    if request.method == "POST":
-        item_id = request.POST.get("item_id")
-        name = request.POST.get("name", "").strip()
-        if item_id:
-            ManPowerWorkType.objects.filter(id=item_id).delete()
-            return JsonResponse({"success": True, "id": item_id})
-        elif name:
-            ManPowerWorkType.objects.filter(name__iexact=name).delete()
-            return JsonResponse({"success": True, "name": name})
-    return JsonResponse({"success": False, "error": "Invalid request."})
+    return _ajax_quick_delete_master(request, ManPowerWorkType, "worker_skill", "Skill")
 
 def ajax_quick_add_wage_unit(request):
     from django.http import JsonResponse
     from apps.superadmin.models import ExpenseUnit
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
 
     if request.method == "POST":
-        name = request.POST.get("name", "").strip()
+        name = normalize_master_name(request.POST.get("name", ""))
         if not name:
             return JsonResponse({"success": False, "error": "Unit name cannot be empty."})
         obj, created = get_or_reactivate_master(ExpenseUnit,
             name=name,
             defaults={"description": f"Auto-created unit: {name}", "is_active": True}
         )
+        if not created:
+            return duplicate_master_response("Unit", obj)
         return JsonResponse({"success": True, "id": obj.id, "name": obj.name})
     return JsonResponse({"success": False, "error": "Invalid request."})
 
 def ajax_quick_delete_wage_unit(request):
-    from django.http import JsonResponse
     from apps.superadmin.models import ExpenseUnit
-
-    if request.method == "POST":
-        item_id = request.POST.get("item_id")
-        name = request.POST.get("name", "").strip()
-        if item_id:
-            ExpenseUnit.objects.filter(id=item_id).delete()
-            return JsonResponse({"success": True, "id": item_id})
-        elif name:
-            ExpenseUnit.objects.filter(name__iexact=name).delete()
-            return JsonResponse({"success": True, "name": name})
-    return JsonResponse({"success": False, "error": "Invalid request."})
+    return _ajax_quick_delete_master(request, ExpenseUnit, "wage_unit", "Unit")
 
 
 # -------------------------
@@ -2637,7 +2645,7 @@ def manage_workers_availability(request):
     work_types = ManPowerWorkType.objects.filter(is_active=True).order_by('name')
     wage_units = ExpenseUnit.objects.filter(is_active=True).order_by('name')
 
-    states = State.objects.filter(country__sort_name='IN').order_by('name')
+    states = State.objects.filter(country__name__iexact='India').order_by('name')
     if not states.exists():
         states = State.objects.all().order_by('name')
 
@@ -3242,6 +3250,22 @@ def superadmin_preview_email(request, template_type):
         return HttpResponse("Unknown template type", status=404)
 
 
+def _delete_master_setting(request, model, item_id, item_type, label):
+    from apps.farmer.deletion_rules import master_item_delete_block_reason
+
+    obj = model.objects.filter(id=item_id).first()
+    if not obj:
+        messages.error(request, f"{label} not found.")
+        return False
+    block_reason = master_item_delete_block_reason(item_type, obj, getattr(obj, "name", str(obj)))
+    if block_reason:
+        messages.error(request, block_reason)
+        return False
+    obj.delete()
+    messages.success(request, f"{label} deleted successfully!")
+    return True
+
+
 def product_unit(request):
     if request.method == "POST":
         action = request.POST.get("action")
@@ -3270,8 +3294,7 @@ def product_unit(request):
             messages.success(request, "Product Unit updated successfully!")
         elif action == "delete":
             pu_id = request.POST.get("id")
-            ProductUnit.objects.filter(id=pu_id).delete()
-            messages.success(request, "Product Unit deleted successfully!")
+            _delete_master_setting(request, ProductUnit, pu_id, "product_unit", "Product Unit")
 
         return redirect("product_unit")
 
@@ -3303,8 +3326,7 @@ def soil_type(request):
             messages.success(request, "Soil Type updated successfully!")
         elif action == "delete":
             st_id = request.POST.get("id")
-            SoilType.objects.filter(id=st_id).delete()
-            messages.success(request, "Soil Type deleted successfully!")
+            _delete_master_setting(request, SoilType, st_id, "soil_type", "Soil Type")
 
         return redirect("soil_type")
 
@@ -3336,8 +3358,7 @@ def crop_type(request):
             messages.success(request, "Crop Type updated successfully!")
         elif action == "delete":
             ct_id = request.POST.get("id")
-            CropType.objects.filter(id=ct_id).delete()
-            messages.success(request, "Crop Type deleted successfully!")
+            _delete_master_setting(request, CropType, ct_id, "crop_type", "Crop Type")
 
         return redirect("crop_type")
 
@@ -3384,8 +3405,7 @@ def crop_settings(request):
 
         elif action == "delete":
             crop_id = request.POST.get("id")
-            Crop.objects.filter(id=crop_id).delete()
-            messages.success(request, "Crop deleted successfully!")
+            _delete_master_setting(request, Crop, crop_id, "crop", "Crop")
 
         return redirect("crop_settings")
 
@@ -3422,8 +3442,7 @@ def sales_deduction(request):
             messages.success(request, "Sales Deduction updated successfully!")
         elif action == "delete":
             sd_id = request.POST.get("id")
-            SalesDeduction.objects.filter(id=sd_id).delete()
-            messages.success(request, "Sales Deduction deleted successfully!")
+            _delete_master_setting(request, SalesDeduction, sd_id, "sales_deduction", "Sales Deduction")
 
         return redirect("sales_deduction")
 
@@ -3455,8 +3474,7 @@ def schedule_activity(request):
             messages.success(request, "Schedule Activity Type updated successfully!")
         elif action == "delete":
             sa_id = request.POST.get("id")
-            ScheduleActivityType.objects.filter(id=sa_id).delete()
-            messages.success(request, "Schedule Activity Type deleted successfully!")
+            _delete_master_setting(request, ScheduleActivityType, sa_id, "schedule_activity", "Schedule Activity Type")
 
         return redirect("schedule_activity")
 
@@ -3488,8 +3506,7 @@ def location_category(request):
             messages.success(request, "Location Category updated successfully!")
         elif action == "delete":
             lc_id = request.POST.get("id")
-            LocationCategory.objects.filter(id=lc_id).delete()
-            messages.success(request, "Location Category deleted successfully!")
+            _delete_master_setting(request, LocationCategory, lc_id, "service_class", "Location Category")
 
         return redirect("location_category")
 
@@ -3521,8 +3538,7 @@ def man_power(request):
             messages.success(request, "Man Power Work Type updated successfully!")
         elif action == "delete":
             mp_id = request.POST.get("id")
-            ManPowerWorkType.objects.filter(id=mp_id).delete()
-            messages.success(request, "Man Power Work Type deleted successfully!")
+            _delete_master_setting(request, ManPowerWorkType, mp_id, "worker_skill", "Man Power Work Type")
 
         return redirect("man_power")
 
@@ -3554,8 +3570,7 @@ def guideline_category(request):
             messages.success(request, "Guideline Category updated successfully!")
         elif action == "delete":
             gc_id = request.POST.get("id")
-            GuidelineCategory.objects.filter(id=gc_id).delete()
-            messages.success(request, "Guideline Category deleted successfully!")
+            _delete_master_setting(request, GuidelineCategory, gc_id, "guideline_category", "Guideline Category")
 
         return redirect("guideline_category")
 
@@ -3595,8 +3610,7 @@ def document_category(request):
                 messages.error(request, "Document Category cannot be empty.")
         elif action == "delete":
             dc_id = request.POST.get("id")
-            DocumentCategory.objects.filter(id=dc_id).delete()
-            messages.success(request, "Document Category deleted successfully!")
+            _delete_master_setting(request, DocumentCategory, dc_id, "document_type", "Document Category")
 
         return redirect("document_category")
 
@@ -3637,8 +3651,7 @@ def document_type(request):
                 messages.error(request, "Document Type cannot be empty.")
         elif action == "delete":
             dt_id = request.POST.get("id")
-            DocumentType.objects.filter(id=dt_id).delete()
-            messages.success(request, "Document Type deleted successfully!")
+            _delete_master_setting(request, DocumentType, dt_id, "doc_type", "Document Type")
 
         return redirect("document_type")
 
@@ -3672,8 +3685,7 @@ def product_type(request):
             messages.success(request, "Product Type updated successfully!")
         elif action == "delete":
             pt_id = request.POST.get("id")
-            ProductType.objects.filter(id=pt_id).delete()
-            messages.success(request, "Product Type deleted successfully!")
+            _delete_master_setting(request, ProductType, pt_id, "inventory_type", "Product Type")
 
         return redirect("product_type")
 
@@ -3725,8 +3737,7 @@ def inventory_item(request):
 
         elif action == "delete":
             item_id = request.POST.get("id")
-            InventoryItem.objects.filter(id=item_id).delete()
-            messages.success(request, "Inventory Item deleted successfully!")
+            _delete_master_setting(request, InventoryItem, item_id, "inventory_item", "Inventory Item")
 
         return redirect("inventory_item")
 
@@ -3763,8 +3774,7 @@ def harvesting_frequency(request):
             messages.success(request, "Harvesting Frequency updated successfully!")
         elif action == "delete":
             hf_id = request.POST.get("id")
-            HarvestingFrequency.objects.filter(id=hf_id).delete()
-            messages.success(request, "Harvesting Frequency deleted successfully!")
+            _delete_master_setting(request, HarvestingFrequency, hf_id, "harvesting_frequency", "Harvesting Frequency")
 
         return redirect("harvesting_frequency")
 
@@ -3834,7 +3844,9 @@ def state_settings(request):
     from django.core.paginator import Paginator
     from django.db.models import Count
     query = request.GET.get('q', '').strip()
-    states_query = State.objects.select_related('country').order_by('name', 'id')
+    states_query = State.objects.filter(country__name__iexact='India').select_related('country').order_by('name', 'id')
+    if not states_query.exists():
+        states_query = State.objects.select_related('country').order_by('name', 'id')
     if query:
         states_query = states_query.filter(name__icontains=query)
     page_obj = Paginator(states_query, 25).get_page(request.GET.get('page'))
@@ -3918,7 +3930,7 @@ def city_settings(request):
     params.pop('page', None)
     return render(request, "superadmin/settings/city.html", {
         "cities": page_obj, "page_obj": page_obj, "query": query,
-        "page_query": params.urlencode(), "states": State.objects.all().order_by('name'),
+        "page_query": params.urlencode(), "states": State.objects.filter(country__name__iexact='India').order_by('name') if State.objects.filter(country__name__iexact='India').exists() else State.objects.all().order_by('name'),
         "selected_state": selected_state,
     })
 
@@ -3988,7 +4000,9 @@ def taluk_settings(request):
         taluks_query = taluks_query.filter(name__icontains=query)
     taluks_query = taluks_query.order_by('city__name', 'name', 'id')
     page_obj = Paginator(taluks_query, 25).get_page(request.GET.get('page'))
-    states = State.objects.all().order_by('name')
+    states = State.objects.filter(country__name__iexact='India').order_by('name')
+    if not states.exists():
+        states = State.objects.all().order_by('name')
     if selected_state:
         cities = City.objects.filter(state_id=selected_state).order_by('name')
     elif selected_city:
@@ -4132,8 +4146,7 @@ def hardware_class_settings(request):
             messages.success(request, 'Hardware Class updated successfully!')
         elif action == 'delete':
             hc_id = request.POST.get('id')
-            HardwareClass.objects.filter(id=hc_id).delete()
-            messages.success(request, 'Hardware Class deleted successfully!')
+            _delete_master_setting(request, HardwareClass, hc_id, "hardware_class", "Hardware Class")
         return redirect('hardware_class_settings')
 
     classes = HardwareClass.objects.all().order_by('-created_at')
@@ -4175,8 +4188,7 @@ def expense_type_settings(request):
             messages.success(request, 'Expense Type updated successfully!')
         elif action == 'delete':
             et_id = request.POST.get('id')
-            ExpenseType.objects.filter(id=et_id).delete()
-            messages.success(request, 'Expense Type deleted successfully!')
+            _delete_master_setting(request, ExpenseType, et_id, "expense_type", "Expense Type")
         return redirect('expense_type_settings')
 
     expense_types = ExpenseType.objects.all().order_by('-created_at')
@@ -4217,8 +4229,7 @@ def expense_unit_settings(request):
             messages.success(request, 'Expense Unit updated successfully!')
         elif action == 'delete':
             eu_id = request.POST.get('id')
-            ExpenseUnit.objects.filter(id=eu_id).delete()
-            messages.success(request, 'Expense Unit deleted successfully!')
+            _delete_master_setting(request, ExpenseUnit, eu_id, "expense_unit", "Expense Unit")
         return redirect('expense_unit_settings')
 
     expense_units = ExpenseUnit.objects.all().order_by('-created_at')
@@ -4257,8 +4268,7 @@ def designation_settings(request):
             messages.success(request, 'Designation updated successfully!')
         elif action == 'delete':
             d_id = request.POST.get('id')
-            Designation.objects.filter(id=d_id).delete()
-            messages.success(request, 'Designation deleted successfully!')
+            _delete_master_setting(request, Designation, d_id, "designation", "Designation")
         return redirect('designation_settings')
 
     designations = Designation.objects.all().order_by('-created_at')
@@ -4297,8 +4307,7 @@ def customer_type_settings(request):
             messages.success(request, 'Customer Type updated successfully!')
         elif action == 'delete':
             ct_id = request.POST.get('id')
-            CustomerType.objects.filter(id=ct_id).delete()
-            messages.success(request, 'Customer Type deleted successfully!')
+            _delete_master_setting(request, CustomerType, ct_id, "customer_type", "Customer Type")
         return redirect('customer_type_settings')
 
     customer_types = CustomerType.objects.all().order_by('-created_at')
@@ -4341,8 +4350,7 @@ def inventory_category_settings(request):
             messages.success(request, 'Inventory Category updated successfully!')
         elif action == 'delete':
             cat_id = request.POST.get('id')
-            InventoryCategory.objects.filter(id=cat_id).delete()
-            messages.success(request, 'Inventory Category deleted successfully!')
+            _delete_master_setting(request, InventoryCategory, cat_id, "inventory_category", "Inventory Category")
         return redirect('inventory_category_settings')
 
     categories = InventoryCategory.objects.all().order_by('-created_at')
@@ -4383,8 +4391,7 @@ def storage_location_settings(request):
             messages.success(request, 'Storage Location updated successfully!')
         elif action == 'delete':
             loc_id = request.POST.get('id')
-            StorageLocation.objects.filter(id=loc_id).delete()
-            messages.success(request, 'Storage Location deleted successfully!')
+            _delete_master_setting(request, StorageLocation, loc_id, "storage_location", "Storage Location")
         return redirect('storage_location_settings')
 
     locations = StorageLocation.objects.all().order_by('-created_at')
@@ -4435,8 +4442,7 @@ def task_category_settings(request):
             messages.success(request, 'Task Category updated successfully!')
         elif action == 'delete':
             cat_id = request.POST.get('id')
-            TaskCategory.objects.filter(id=cat_id).delete()
-            messages.success(request, 'Task Category deleted successfully!')
+            _delete_master_setting(request, TaskCategory, cat_id, "task_category", "Task Category")
         return redirect('task_category_settings')
 
     categories = TaskCategory.objects.all().order_by('-created_at')
@@ -4477,8 +4483,7 @@ def task_priority_settings(request):
             messages.success(request, 'Task Priority updated successfully!')
         elif action == 'delete':
             pri_id = request.POST.get('id')
-            TaskPriority.objects.filter(id=pri_id).delete()
-            messages.success(request, 'Task Priority deleted successfully!')
+            _delete_master_setting(request, TaskPriority, pri_id, "task_priority", "Task Priority")
         return redirect('task_priority_settings')
 
     priorities = TaskPriority.objects.all().order_by('-created_at')
@@ -4517,8 +4522,7 @@ def irrigation_type(request):
             messages.success(request, "Irrigation Type updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            IrrigationType.objects.filter(id=item_id).delete()
-            messages.success(request, "Irrigation Type deleted successfully!")
+            _delete_master_setting(request, IrrigationType, item_id, "irrigation_type", "Irrigation Type")
 
         return redirect("irrigation_type")
 
@@ -4558,8 +4562,7 @@ def water_source_type(request):
             messages.success(request, "Water Source updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            WaterSourceType.objects.filter(id=item_id).delete()
-            messages.success(request, "Water Source deleted successfully!")
+            _delete_master_setting(request, WaterSourceType, item_id, "water_source", "Water Source")
 
         return redirect("water_source_type")
 
@@ -4599,8 +4602,7 @@ def electricity_type(request):
             messages.success(request, "Electricity Type updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            ElectricityType.objects.filter(id=item_id).delete()
-            messages.success(request, "Electricity Type deleted successfully!")
+            _delete_master_setting(request, ElectricityType, item_id, "electricity_type", "Electricity Type")
 
         return redirect("electricity_type")
 
@@ -4640,8 +4642,7 @@ def farming_type(request):
             messages.success(request, "Farming Type updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            FarmingType.objects.filter(id=item_id).delete()
-            messages.success(request, "Farming Type deleted successfully!")
+            _delete_master_setting(request, FarmingType, item_id, "farming_type", "Farming Type")
 
         return redirect("farming_type")
 
@@ -4681,8 +4682,7 @@ def fencing_type(request):
             messages.success(request, "Fencing Type updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            FencingType.objects.filter(id=item_id).delete()
-            messages.success(request, "Fencing Type deleted successfully!")
+            _delete_master_setting(request, FencingType, item_id, "fencing_type", "Fencing Type")
 
         return redirect("fencing_type")
 
@@ -4722,8 +4722,7 @@ def crop_category_settings(request):
             messages.success(request, "Crop Category updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            CropCategory.objects.filter(id=item_id).delete()
-            messages.success(request, "Crop Category deleted successfully!")
+            _delete_master_setting(request, CropCategory, item_id, "crop_category", "Crop Category")
 
         return redirect("crop_category_settings")
 
@@ -4768,8 +4767,7 @@ def crop_pattern_settings(request):
             messages.success(request, "Crop Pattern updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            CropPattern.objects.filter(id=item_id).delete()
-            messages.success(request, "Crop Pattern deleted successfully!")
+            _delete_master_setting(request, CropPattern, item_id, "crop_pattern", "Crop Pattern")
 
         return redirect("crop_pattern_settings")
 
@@ -4814,8 +4812,7 @@ def crop_variety_settings(request):
             messages.success(request, "Crop Variety updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            CropVariety.objects.filter(id=item_id).delete()
-            messages.success(request, "Crop Variety deleted successfully!")
+            _delete_master_setting(request, CropVariety, item_id, "crop_variety", "Crop Variety")
 
         return redirect("crop_variety_settings")
 
@@ -4855,8 +4852,7 @@ def crop_quality_settings(request):
             messages.success(request, "Crop Quality updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            CropQuality.objects.filter(id=item_id).delete()
-            messages.success(request, "Crop Quality deleted successfully!")
+            _delete_master_setting(request, CropQuality, item_id, "crop_quality", "Crop Quality")
 
         return redirect("crop_quality_settings")
 
@@ -4896,8 +4892,7 @@ def maintenance_schedule_settings(request):
             messages.success(request, "Maintenance Schedule updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            MaintenanceSchedule.objects.filter(id=item_id).delete()
-            messages.success(request, "Maintenance Schedule deleted successfully!")
+            _delete_master_setting(request, MaintenanceSchedule, item_id, "maintenance_schedule", "Maintenance Schedule")
 
         return redirect("maintenance_schedule_settings")
 
@@ -4937,11 +4932,75 @@ def health_indicator(request):
             messages.success(request, "Health Indicator updated successfully!")
         elif action == "delete":
             item_id = request.POST.get("id")
-            HealthIndicator.objects.filter(id=item_id).delete()
-            messages.success(request, "Health Indicator deleted successfully!")
+            _delete_master_setting(request, HealthIndicator, item_id, "health_indicator", "Health Indicator")
 
         return redirect("health_indicator")
 
     items = HealthIndicator.objects.all().order_by("-created_at")
     return render(request, "superadmin/settings/health_indicator.html", {"health_indicators": items})
+
+
+def ajax_quick_list_master_items(request):
+    """List shared master items with live duplicate checks for SuperAdmin Quick Add modals."""
+    import importlib
+    from django.http import JsonResponse
+    from auth.portals import is_admin_user
+    from apps.farmer.views import MASTER_TYPE_MODEL_MAP
+    from apps.superadmin.master_utils import normalize_master_name
+
+    if not request.user.is_authenticated or not is_admin_user(request.user):
+        return JsonResponse({'success': False, 'error': 'Unauthorized'}, status=403)
+
+    item_type = request.GET.get('item_type') or request.POST.get('item_type')
+    if not item_type or item_type in {'vendor', 'customer'} or item_type not in MASTER_TYPE_MODEL_MAP:
+        return JsonResponse({'success': False, 'error': 'Invalid item type'})
+
+    mod_name, model_name, name_field = MASTER_TYPE_MODEL_MAP[item_type]
+    mod = importlib.import_module(mod_name)
+    model = getattr(mod, model_name)
+
+    qs = model.objects.all()
+    if hasattr(model, 'is_active'):
+        qs = qs.filter(is_active=True)
+
+    query = request.GET.get('q') or request.GET.get('query') or request.POST.get('q') or request.POST.get('query')
+    clean_q = normalize_master_name(query) if query else ""
+
+    exact_match = None
+    is_duplicate = False
+    if clean_q:
+        exact_qs = model.objects.filter(**{f"{name_field}__iexact": clean_q})
+        if hasattr(model, 'is_active'):
+            exact_qs = exact_qs.filter(is_active=True)
+        exact_obj = exact_qs.first()
+        if exact_obj:
+            is_duplicate = True
+            exact_match = {
+                'id': exact_obj.id,
+                'name': getattr(exact_obj, name_field, str(exact_obj)),
+            }
+        qs = qs.filter(**{f"{name_field}__icontains": clean_q})
+
+    items = []
+    limit = 60 if clean_q else 200
+    for obj in qs.order_by('id')[:limit]:
+        label = getattr(obj, name_field, None) or str(obj)
+        entry = {'id': obj.id, 'name': label}
+        if item_type == 'crop' and getattr(obj, 'crop_type', None):
+            entry['subtitle'] = f"Type: {obj.crop_type.name}"
+            entry['crop_type'] = obj.crop_type.name
+            entry['crop_type_id'] = obj.crop_type.id
+        items.append(entry)
+
+    return JsonResponse({
+        'success': True,
+        'item_type': item_type,
+        'items': items,
+        'exact_match': exact_match,
+        'is_duplicate': is_duplicate,
+    })
+
+
+
+
 

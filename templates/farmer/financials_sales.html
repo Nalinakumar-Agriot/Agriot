@@ -1546,8 +1546,6 @@ document.addEventListener('click', function (e) {
     })
     .then(res => res.json())
     .then(data => {
-      submitBtn.disabled = false;
-      submitBtn.innerHTML = origText;
       if (data.success) {
         let modalEl = document.getElementById('settlePaymentModal');
         let modal = bootstrap.Modal.getInstance(modalEl);
@@ -1568,6 +1566,8 @@ document.addEventListener('click', function (e) {
           window.location.reload();
         }
       } else {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = origText;
         alert('Error: ' + (data.error || 'Failed to record payment.'));
       }
     })

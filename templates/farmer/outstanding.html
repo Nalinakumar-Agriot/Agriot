@@ -256,9 +256,13 @@ $(document).ready(function () {
                         <i class="ri-check-line me-1"></i> Settle / Pay
                     </button>
                     {% endif %}
-                    <button class="btn btn-outline-danger btn-sm px-3" onclick="deleteOutstanding({{ invoice.id }})">
+                    {% if invoice.is_expense_linked %}
+                    <a href="{% url 'farmer-expenses' %}" class="btn btn-outline-secondary btn-sm px-3">Manage in Expenses</a>
+                    {% else %}
+                    <button type="button" class="btn btn-outline-danger btn-sm px-3" onclick="deleteOutstanding({{ invoice.id }})" aria-label="Remove standalone liability">
                         <i class="ri-delete-bin-line"></i>
                     </button>
+                    {% endif %}
                 </div>
             </div>
         </div>
@@ -266,7 +270,7 @@ $(document).ready(function () {
         <div class="p-5 text-center text-muted">
             <i class="ri-check-line fs-1 text-success mb-2 d-block"></i>
             <h6 class="fw-bold text-dark">No Pending Vendor Liabilities</h6>
-            <p class="mb-0">All your vendor invoices have been fully paid.</p>
+            <p class="mb-0">There are no unpaid vendor invoices.</p>
         </div>
         {% endfor %}
     </div>

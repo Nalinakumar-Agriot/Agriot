@@ -295,6 +295,26 @@
 
       <!-- Phone Entry Box -->
       <div id="phoneInputBox">
+        {% if superadmin_error %}
+        <div class="alert alert-warning d-flex align-items-center justify-content-between p-2.5 mb-3 rounded-3" role="alert" style="background: #fffbeb; border: 1px solid #fde68a;">
+          <div class="d-flex align-items-center gap-2">
+            <i class="ri-shield-user-line text-warning fs-5"></i>
+            <span class="small fw-semibold text-dark">{{ superadmin_error }}</span>
+          </div>
+          <a href="/admin/" class="btn btn-warning btn-sm px-2.5 py-1 fw-bold text-dark text-nowrap shadow-xs" style="font-size: 12px; border-radius: 6px; text-decoration: none;">
+            Admin Login &rarr;
+          </a>
+        </div>
+        {% endif %}
+        <div id="superadminAlertBox" class="alert alert-warning d-none align-items-center justify-content-between p-2.5 mb-3 rounded-3" role="alert" style="background: #fffbeb; border: 1px solid #fde68a;">
+          <div class="d-flex align-items-center gap-2">
+            <i class="ri-shield-user-line text-warning fs-5"></i>
+            <span class="small fw-semibold text-dark" id="superadminAlertMsg">This mobile number is registered as Super Admin.</span>
+          </div>
+          <a href="/admin/" class="btn btn-warning btn-sm px-2.5 py-1 fw-bold text-dark text-nowrap shadow-xs" style="font-size: 12px; border-radius: 6px; text-decoration: none;">
+            Admin Login &rarr;
+          </a>
+        </div>
         <div class="mb-4">
           <label class="form-label" for="regMobileInput">Mobile Number <span class="text-danger">*</span></label>
           <div class="input-group">
@@ -557,7 +577,8 @@
             </ul>
 
             <button type="button" class="btn btn-brand w-100 py-2 btn-select-and-pay" data-package-id="{{ package.id }}" data-package-name="{{ package.name }}">
-              <span>Select & Activate Plan</span>
+              <span class="spinner-border spinner-border-sm me-2 d-none plan-btn-spinner" role="status" aria-hidden="true"></span>
+              <span class="plan-btn-text">Select & Activate Plan</span>
             </button>
           </div>
         </div>
@@ -713,7 +734,18 @@
         otpInputs[0].focus();
       } else {
         showToast(data.message || "Failed to send OTP", true);
-        if (data.already_registered) {
+        if (data.is_superadmin) {
+          const saBox = document.getElementById('superadminAlertBox');
+          if (saBox) {
+            const msgEl = document.getElementById('superadminAlertMsg');
+            if (msgEl) msgEl.textContent = data.message || "This mobile number is registered as Super Admin.";
+            saBox.classList.remove('d-none');
+            saBox.classList.add('d-flex');
+          }
+          setTimeout(() => {
+            window.location.href = "/admin/";
+          }, 2500);
+        } else if (data.already_registered) {
           setTimeout(() => {
             window.location.href = "{% url 'farmer-login' %}";
           }, 2000);
@@ -728,6 +760,14 @@
   });
 
   // Change phone number
+  regMobileInput.addEventListener('input', function() {
+    const saBox = document.getElementById('superadminAlertBox');
+    if (saBox && !saBox.classList.contains('d-none')) {
+      saBox.classList.add('d-none');
+      saBox.classList.remove('d-flex');
+    }
+  });
+
   document.getElementById('btnEditMobile').addEventListener('click', function() {
     document.getElementById('otpInputBox').classList.add('d-none');
     document.getElementById('phoneInputBox').classList.remove('d-none');
@@ -1070,15 +1110,40 @@
     });
   });
 
+  function setPlanButtonLoading(btn, loadingText = "Activating Plan...") {
+    document.querySelectorAll('.btn-select-and-pay').forEach(b => {
+      b.disabled = true;
+      const spinner = b.querySelector('.plan-btn-spinner');
+      const textSpan = b.querySelector('.plan-btn-text');
+      if (b === btn) {
+        b.classList.remove('opacity-50');
+        if (spinner) spinner.classList.remove('d-none');
+        if (textSpan) textSpan.textContent = loadingText;
+      } else {
+        b.classList.add('opacity-50');
+      }
+    });
+  }
+
+  function resetPlanButtons() {
+    document.querySelectorAll('.btn-select-and-pay').forEach(b => {
+      b.disabled = false;
+      b.classList.remove('opacity-50');
+      const spinner = b.querySelector('.plan-btn-spinner');
+      const textSpan = b.querySelector('.plan-btn-text');
+      if (spinner) spinner.classList.add('d-none');
+      if (textSpan) textSpan.textContent = "Select & Activate Plan";
+    });
+  }
+
   // Handle Plan Selection & Razorpay Checkout
   document.querySelectorAll('.btn-select-and-pay').forEach(btn => {
     btn.addEventListener('click', function() {
       const packageId = this.dataset.packageId;
       const packageName = this.dataset.packageName;
+      const selectedBtn = this;
 
-      const originalBtnText = this.innerHTML;
-      this.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Preparing...`;
-      this.disabled = true;
+      setPlanButtonLoading(selectedBtn, "Preparing...");
 
       const fd = new FormData();
       fd.append('package_id', packageId);
@@ -1091,25 +1156,25 @@
       })
       .then(r => r.json())
       .then(orderData => {
-        this.innerHTML = originalBtnText;
-        this.disabled = false;
-
         if (orderData.status !== 'success') {
+          resetPlanButtons();
           showToast(orderData.message || "Failed to create subscription order.", true);
           return;
         }
 
         // Zero price / Free package bypass
         if (orderData.amount === 0) {
+          setPlanButtonLoading(selectedBtn, "Activating Plan...");
           verifyPaymentOnServer({
             razorpay_payment_id: "pay_free_mock",
             razorpay_order_id: orderData.order_id,
             razorpay_signature: "free_tier_bypass"
-          }, orderData.package_id, orderData.mobile_number, activeBillingCycle);
+          }, orderData.package_id, orderData.mobile_number, activeBillingCycle, selectedBtn);
           return;
         }
 
         // Razorpay checkout modal
+        setPlanButtonLoading(selectedBtn, "Waiting for payment...");
         const options = {
           "key": orderData.key_id,
           "amount": orderData.amount,
@@ -1118,7 +1183,8 @@
           "description": `Subscription: ${orderData.package_name} (${activeBillingCycle})`,
           "order_id": orderData.order_id,
           "handler": function (rzpResponse) {
-            verifyPaymentOnServer(rzpResponse, orderData.package_id, orderData.mobile_number, activeBillingCycle);
+            setPlanButtonLoading(selectedBtn, "Activating Plan...");
+            verifyPaymentOnServer(rzpResponse, orderData.package_id, orderData.mobile_number, activeBillingCycle, selectedBtn);
           },
           "prefill": {
             "name": orderData.fullname,
@@ -1129,6 +1195,7 @@
           },
           "modal": {
             "ondismiss": function() {
+              resetPlanButtons();
               const cancelFd = new FormData();
               cancelFd.append('razorpay_order_id', orderData.order_id);
               cancelFd.append('mobile_number', orderData.mobile_number);
@@ -1141,6 +1208,7 @@
 
         const rzp = new Razorpay(options);
         rzp.on('payment.failed', function(resp) {
+          resetPlanButtons();
           const failFd = new FormData();
           failFd.append('razorpay_order_id', orderData.order_id);
           failFd.append('mobile_number', orderData.mobile_number);
@@ -1151,15 +1219,18 @@
         rzp.open();
       })
       .catch(err => {
-        this.innerHTML = originalBtnText;
-        this.disabled = false;
+        resetPlanButtons();
         showToast("Error initiating payment gateway.", true);
       });
     });
   });
 
   // Verify payment on server & finish registration
-  function verifyPaymentOnServer(rzpResponse, packageId, mobileNumber, cycle) {
+  function verifyPaymentOnServer(rzpResponse, packageId, mobileNumber, cycle, activeBtn) {
+    if (activeBtn) {
+      setPlanButtonLoading(activeBtn, "Activating Plan...");
+    }
+
     const fd = new FormData();
     fd.append('razorpay_payment_id', rzpResponse.razorpay_payment_id);
     fd.append('razorpay_order_id', rzpResponse.razorpay_order_id);
@@ -1176,6 +1247,13 @@
     .then(r => r.json())
     .then(res => {
       if (res.status === 'success') {
+        if (activeBtn) {
+          const spinner = activeBtn.querySelector('.plan-btn-spinner');
+          const textSpan = activeBtn.querySelector('.plan-btn-text');
+          if (spinner) spinner.classList.add('d-none');
+          if (textSpan) textSpan.innerHTML = '<i class="ri-checkbox-circle-line me-1"></i> Plan Activated';
+        }
+
         document.getElementById('successFarmerName').textContent = res.data.fullname;
         document.getElementById('successFarmerPhone').textContent = `+91 ${res.data.mobile_number}`;
         document.getElementById('successPlanName').textContent = res.data.package_name;
@@ -1184,13 +1262,31 @@
         const successModal = new bootstrap.Modal(document.getElementById('activationSuccessModal'));
         successModal.show();
       } else {
+        resetPlanButtons();
         showToast(res.message || "Payment verification failed.", true);
       }
     })
-    .catch(() => showToast("Error verifying payment with server.", true));
+    .catch(() => {
+      resetPlanButtons();
+      showToast("Error verifying payment with server.", true);
+    });
+  }
+
+  // Go to Farmer Profile button loader
+  const btnGoToProfile = document.getElementById('btnGoToProfile');
+  if (btnGoToProfile) {
+    btnGoToProfile.addEventListener('click', function() {
+      this.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Opening Profile...';
+      this.classList.add('disabled');
+      this.style.pointerEvents = 'none';
+    });
   }
 
   // Initial cycle setup
   applyBillingCycle(activeBillingCycle);
+
+  {% if superadmin_error %}
+  showToast("{{ superadmin_error|escapejs }}", true);
+  {% endif %}
 </script>
 {% endblock %}

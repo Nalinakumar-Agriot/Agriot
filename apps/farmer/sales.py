@@ -5,10 +5,13 @@ from django.db.models import Q
 
 @transaction.atomic
 def delete_ledger_transaction(item):
+    from apps.farmer.expense_audit import is_expense
     from apps.farmer.models import LedgerTransaction, FarmerOutstanding
     from apps.farmer.views import restore_crop_inventory
 
     item = LedgerTransaction.objects.select_for_update().get(pk=item.pk, farmer=item.farmer)
+    if is_expense(item):
+        raise ValueError('Expenses can be edited but cannot be deleted.')
     is_sale = item.category != 'Customer Payment' and (
         'Inflow' in (item.tags or '') or item.amount > 0 or item.status == 'Received'
     )
@@ -19,6 +22,9 @@ def delete_ledger_transaction(item):
     sale_reference = rf'Sale #{item.pk}([^0-9]|$)'
     FarmerOutstanding.objects.filter(
         farmer=item.farmer, invoice_no__regex=sale_reference
+    ).delete()
+    FarmerOutstanding.objects.filter(
+        farmer=item.farmer, invoice_no__icontains=f'[Expense #{item.pk}]'
     ).delete()
     LedgerTransaction.objects.filter(farmer=item.farmer).filter(
         Q(tags__regex=rf'Linked Sale #{item.pk}([^0-9]|$)') |

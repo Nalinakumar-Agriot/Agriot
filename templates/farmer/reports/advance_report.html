@@ -10,15 +10,11 @@
 {{ block.super }}
 <link rel="stylesheet" href="{% static 'vendor/libs/datatables-bs5/datatables.bootstrap5.css' %}" />
 <link rel="stylesheet" href="{% static 'vendor/libs/datatables-responsive-bs5/responsive.bootstrap5.css' %}" />
-<link rel="stylesheet" href="https://cdn.datatables.net/buttons/2.3.6/css/buttons.bootstrap5.min.css" />
 {% endblock vendor_css %}
 
 {% block vendor_js %}
 {{ block.super }}
 <script src="{% static 'vendor/libs/datatables-bs5/datatables-bootstrap5.js' %}"></script>
-<script src="https://cdn.datatables.net/buttons/2.3.6/js/dataTables.buttons.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.1.3/jszip.min.js"></script>
-<script src="https://cdn.datatables.net/buttons/2.3.6/js/buttons.html5.min.js"></script>
 {% endblock vendor_js %}
 
 {% block page_css %}
@@ -392,7 +388,14 @@ function exportTableToExcel() {
                   <td>{{ forloop.counter }}</td>
                   <td data-order="{{ item.date|date:'Y-m-d' }}" data-date="{{ item.date|date:'Y-m-d' }}" class="text-muted">{{ item.date|date:"d M Y" }}</td>
                   <td class="fw-semibold text-dark">{{ item.staff.name }}</td>
-                  <td class="text-primary fw-semibold">₹{{ item.amount }}</td>
+                  <td class="text-primary fw-semibold">
+                      ₹{{ item.amount }}
+                      {% if item.document_file %}
+                      <a href="{{ item.document_file.url }}" target="_blank" class="ms-1 badge bg-label-primary text-primary" title="View attached bill/receipt">
+                          <i class="ri-attachment-line"></i> Bill
+                      </a>
+                      {% endif %}
+                  </td>
                   <td>{% if item.is_paid %}<span class="badge bg-success-subtle text-success">Paid</span>{% else %}<span class="badge bg-warning-subtle text-warning">Pending</span>{% endif %}</td>
               </tr>
               {% endfor %}

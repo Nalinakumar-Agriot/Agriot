@@ -878,7 +878,13 @@ $(document).ready(function () {
               if (data.success) {
                   window.location.reload();
               } else {
-                  alert("Error deleting: " + data.error);
+                  var modalInst = bootstrap.Modal.getInstance(document.getElementById('delete_customer'));
+                  if (modalInst) modalInst.hide();
+                  if (typeof window.showQuickDeleteError === 'function') {
+                      window.showQuickDeleteError(data.error || 'Unable to delete this customer.');
+                  } else {
+                      alert("Error deleting: " + data.error);
+                  }
               }
           });
       };

@@ -11,8 +11,10 @@
     <link rel="stylesheet" href="{% static 'vendor/css/pages/page-auth.css' %}">
 
     {% block page_css %}{% endblock %}
+{% include "layout/partials/indian_phone_input.html" %}
 </head>
 <body>
     {% block content %}{% endblock %}
+    <script src="{% static 'js/agriot-button-loader.js' %}"></script>
 </body>
 </html>

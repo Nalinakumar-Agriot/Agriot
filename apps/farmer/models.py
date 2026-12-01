@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import models
 from django.utils import timezone
@@ -17,6 +18,13 @@ class FarmerStaff(models.Model):
     document_file = models.FileField(upload_to="staff_documents/", null=True, blank=True)
     profile_image = models.FileField(upload_to="staff_profiles/", null=True, blank=True)
     is_role_manager = models.BooleanField(default=False)
+    reporting_manager = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='subordinates'
+    )
     role = models.CharField(max_length=100, default="Staff")
     status = models.CharField(max_length=20, default="0")
     permissions = models.JSONField(default=list, blank=True)
@@ -60,6 +68,7 @@ class Farm(models.Model):
     DoesNotExist = models.ObjectDoesNotExist
     farmer = models.ForeignKey('accounts.Profile', on_delete=models.CASCADE, related_name="farms")
     created_by_staff = models.ForeignKey('FarmerStaff', on_delete=models.SET_NULL, null=True, blank=True, related_name="created_farms")
+    managers = models.ManyToManyField('FarmerStaff', blank=True, related_name="managed_farms")
     land_name = models.CharField(max_length=255)
     total_area = models.CharField(max_length=100)
     crop = models.ForeignKey('superadmin.Crop', on_delete=models.SET_NULL, null=True, blank=True, related_name="farms")
@@ -77,7 +86,7 @@ class Farm(models.Model):
     soil_type = models.CharField(max_length=100, blank=True, null=True)
     soil_ph = models.CharField(max_length=50, blank=True, null=True)
     irrigation_type = models.CharField(max_length=100, blank=True, null=True)
-    health_indicator = models.CharField(max_length=100, default="Good")
+    health_indicator = models.CharField(max_length=100, blank=True, default="")
     notes = models.TextField(blank=True, null=True)
     farming_type = models.CharField(max_length=100, blank=True, null=True)
     organic_registration_number = models.CharField(max_length=255, blank=True, null=True)
@@ -138,6 +147,25 @@ class Farm(models.Model):
         return c_list
 
     @property
+    def manager_names(self):
+        names = [m.name for m in self.managers.all()]
+        if not names and self.created_by_staff:
+            return [self.created_by_staff.name]
+        return names
+
+    @property
+    def manager_ids_list(self):
+        ids = list(self.managers.values_list('id', flat=True))
+        if not ids and self.created_by_staff_id:
+            return [self.created_by_staff_id]
+        return ids
+
+    @property
+    def manager_ids_json(self):
+        import json
+        return json.dumps(self.manager_ids_list)
+
+    @property
     def status_badge(self):
         splits_cnt = self.splits.count()
         if splits_cnt > 0:
@@ -184,13 +212,24 @@ class CropSplit(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    @staticmethod
+    def active_condition(prefix=''):
+        def field(name, value):
+            return models.Q(**{prefix + name: value})
+
+        terminal = field('stage__in', ['Harvested', 'Sold'])
+        multiple = field('harvest_type__in', ['multiple', 'Multiple Harvest'])
+        return (~field('stage__in', ['Inactive', 'Completed'])
+                & ~field('crop_notes__contains', '[ALL_FLUSHES_COMPLETED]')
+                & (~terminal | multiple))
+
     @property
     def is_completed(self):
         if self.crop_notes and '[ALL_FLUSHES_COMPLETED]' in self.crop_notes:
             return True
-        if self.stage in ['Sold', 'Completed']:
+        if self.stage == 'Completed':
             return True
-        if self.harvest_type not in ['Multiple Harvest', 'multiple'] and self.stage == 'Harvested':
+        if self.harvest_type not in ['Multiple Harvest', 'multiple'] and self.stage in ['Harvested', 'Sold']:
             return True
         return False
 
@@ -262,6 +301,16 @@ class StaffAdvance(models.Model):
     date = models.DateField(auto_now_add=True)
     payment_method = models.CharField(max_length=50)
     is_paid = models.BooleanField(default=False)
+    description = models.TextField(blank=True, null=True)
+    document_file = models.FileField(upload_to="advance_documents/", blank=True, null=True)
+
+    @property
+    def bill_file(self):
+        return self.document_file
+
+    @property
+    def attachment(self):
+        return self.document_file
 
 class StaffPayroll(models.Model):
     objects = models.Manager()
@@ -269,13 +318,15 @@ class StaffPayroll(models.Model):
     staff = models.ForeignKey(FarmerStaff, on_delete=models.CASCADE, related_name="payrolls")
     month = models.CharField(max_length=20) # e.g. June 2026
     base_rate = models.DecimalField(max_digits=10, decimal_places=2, default=0)
-    present_days = models.IntegerField(default=0)
+    present_days = models.DecimalField(max_digits=8, decimal_places=1, default=0)
     absent_days = models.IntegerField(default=0)
     advance_deduction = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     incentives = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     net_pay = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     payment_method = models.CharField(max_length=50)
-    paid_on = models.DateField(auto_now_add=True)
+    paid_on = models.DateField(default=timezone.localdate)
+    period_start = models.DateField(null=True, blank=True)
+    period_end = models.DateField(null=True, blank=True)
 
 class FarmTask(models.Model):
     objects = models.Manager()
@@ -367,6 +418,17 @@ class LedgerTransaction(models.Model):
                 pass
         return None
 
+class ExpenseEditLog(models.Model):
+    expense = models.ForeignKey(LedgerTransaction, on_delete=models.CASCADE, related_name='expense_edit_logs')
+    editor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    editor_name = models.CharField(max_length=255)
+    edited_at = models.DateTimeField(auto_now_add=True)
+    changes = models.JSONField()
+
+    class Meta:
+        ordering = ['-edited_at', '-id']
+
+
 class FarmerCustomer(models.Model):
     objects = models.Manager()
     DoesNotExist = models.ObjectDoesNotExist
@@ -430,9 +492,22 @@ class FarmerVendor(models.Model):
     @property
     def total_payables(self):
         from django.db.models import Q
-        outstandings = FarmerOutstanding.objects.filter(
-            Q(vendor=self) | Q(farmer=self.farmer, invoice_no__icontains=self.vendor_name)
-        ).exclude(status='Paid')
+        # Prefer the relational link.  The legacy fallback is deliberately
+        # restricted to unlinked invoices with the exact vendor prefix;
+        # broad ``icontains`` matching made newly-created vendors inherit
+        # liabilities from vendors with a similar name.
+        legacy_invoice_prefix = f"Vendor: {self.vendor_name} -"
+        payable_filter = Q(vendor=self)
+        if not FarmerVendor.objects.filter(
+            farmer=self.farmer,
+            vendor_name__iexact=self.vendor_name,
+        ).exclude(pk=self.pk).exists():
+            payable_filter |= Q(
+                farmer=self.farmer,
+                vendor__isnull=True,
+                invoice_no__istartswith=legacy_invoice_prefix,
+            )
+        outstandings = FarmerOutstanding.objects.filter(payable_filter).exclude(status='Paid')
         return sum(o.amount_total - o.amount_paid for o in outstandings)
 
     @property
@@ -496,6 +571,7 @@ class FarmerInventory(models.Model):
 class InventoryStockLog(models.Model):
     ACTION_CHOICES = [('add', 'In (Return/Restock)'), ('remove', 'Out (Usage/Deduction)')]
     inventory = models.ForeignKey(FarmerInventory, on_delete=models.CASCADE, related_name='stock_logs')
+    returned_from = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='return_logs')
     farm = models.ForeignKey(Farm, on_delete=models.SET_NULL, null=True, blank=True, related_name='stock_logs')
     crop_split = models.ForeignKey('CropSplit', on_delete=models.SET_NULL, null=True, blank=True, related_name='stock_logs')
     action = models.CharField(max_length=10, choices=ACTION_CHOICES)
@@ -541,6 +617,45 @@ class FCMDeviceToken(models.Model):
     def __str__(self):
         target = self.farmer or self.staff or self.user or "Unknown"
         return f"{target} ({self.device_type}) - {'Active' if self.is_active else 'Inactive'}"
+
+
+class ActivationRequest(models.Model):
+    TARGET_CHOICES = (
+        ('farm', 'Farm'),
+        ('crop', 'Crop'),
+    )
+    STATUS_CHOICES = (
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+    )
+
+    objects = models.Manager()
+    DoesNotExist = models.ObjectDoesNotExist
+
+    farmer = models.ForeignKey('accounts.Profile', on_delete=models.CASCADE, related_name='activation_requests')
+    requested_by_user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='submitted_activation_requests')
+    requested_by_staff = models.ForeignKey(FarmerStaff, on_delete=models.SET_NULL, null=True, blank=True, related_name='submitted_activation_requests')
+    target_type = models.CharField(max_length=20, choices=TARGET_CHOICES)
+    farm = models.ForeignKey(Farm, on_delete=models.CASCADE, null=True, blank=True, related_name='activation_requests')
+    crop_split = models.ForeignKey(CropSplit, on_delete=models.CASCADE, null=True, blank=True, related_name='activation_requests')
+    reason = models.TextField(blank=True, null=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    admin_remarks = models.TextField(blank=True, null=True)
+    reviewed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_activation_requests')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        target_name = (
+            self.crop_split.crop.name if self.target_type == 'crop' and self.crop_split and self.crop_split.crop
+            else (self.farm.land_name if self.farm else self.target_type)
+        )
+        return f"ActivationRequest({self.target_type}: {target_name} - {self.status})"
 
 
 # --- Global CRUD Notifications for Farmer Models ---

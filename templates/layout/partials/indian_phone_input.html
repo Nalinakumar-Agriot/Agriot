@@ -1,0 +1,49 @@
+<script>
+(() => {
+  function isPhoneField(input) {
+    if (!(input instanceof HTMLInputElement) || !['text', 'tel', 'number'].includes(input.type)) return false;
+    return input.type === 'tel' || /mobile|phone/i.test(input.name + ' ' + input.id);
+  }
+
+  function fitsPhoneField(input, value) {
+    const compact = value.replace(/[ -]/g, '');
+    // International login and contact fields advertise their supported format.
+    if (/\+1415/.test(input.placeholder) && compact.startsWith('+') && !compact.startsWith('+91')) {
+      return /^\+\d{0,15}$/.test(compact);
+    }
+    return /^\d{0,10}$/.test(compact) || /^\+(?:9(?:1\d{0,10})?)?$/.test(compact);
+  }
+
+  function proposedValue(input, text) {
+    return input.value.slice(0, input.selectionStart ?? input.value.length) + text +
+      input.value.slice(input.selectionEnd ?? input.value.length);
+  }
+
+  document.addEventListener('paste', event => {
+    const input = event.target;
+    if (!isPhoneField(input) || !event.clipboardData) return;
+    const text = event.clipboardData.getData('text').trim();
+    const value = proposedValue(input, text);
+    const match = /^(?:\+?91)?(\d{10})$/.exec(value.replace(/[ -]/g, ''));
+    if (match) {
+      event.preventDefault();
+      input.value = match[1];
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    } else if (!fitsPhoneField(input, value)) {
+      event.preventDefault();
+    }
+  }, true);
+
+  document.addEventListener('beforeinput', event => {
+    const input = event.target;
+    if (!isPhoneField(input) || !event.inputType.startsWith('insert') || !event.data) return;
+    if (event.data === ' ' && /^\+?91$/.test(input.value)) {
+      event.preventDefault();
+      input.value = '';
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    } else if (!fitsPhoneField(input, proposedValue(input, event.data))) {
+      event.preventDefault();
+    }
+  }, true);
+})();
+</script>

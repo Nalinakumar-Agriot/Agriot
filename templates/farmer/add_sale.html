@@ -160,8 +160,7 @@
                   <label class="form-label fw-semibold mb-0">
                     Customer Type <span class="text-danger">*</span>
                   </label>
-                  <button type="button" class="btn btn-xs btn-outline-primary py-0 px-2 d-flex align-items-center gap-1"
-                          style="font-size: 11px; height: 22px;"
+                  <button type="button" class="btn btn-link btn-sm p-0 border-0 shadow-none fw-semibold text-decoration-none d-inline-flex align-items-center gap-1"
                           data-bs-toggle="modal" data-bs-target="#quick_add_customer_type_modal">
                     <i class="ri-add-line"></i> Quick Add
                   </button>
@@ -180,8 +179,7 @@
                   <label class="form-label fw-semibold mb-0">
                     Customer <span class="text-danger">*</span>
                   </label>
-                  <button type="button" class="btn btn-xs btn-outline-primary py-0 px-2 d-flex align-items-center gap-1"
-                          style="font-size: 11px; height: 22px;"
+                  <button type="button" class="btn btn-link btn-sm p-0 border-0 shadow-none fw-semibold text-decoration-none d-inline-flex align-items-center gap-1"
                           data-bs-toggle="modal" data-bs-target="#quick_add_customer_modal">
                     <i class="ri-add-line"></i> Quick Add
                   </button>
@@ -610,26 +608,33 @@
 </div>
 
 <!-- ================= QUICK ADD CUSTOMER TYPE MODAL ================= -->
-<div class="modal fade" id="quick_add_customer_type_modal" tabindex="-1" aria-hidden="true" style="z-index: 10950 !important;">
-  <div class="modal-dialog modal-dialog-centered modal-sm">
-    <div class="modal-content border-0 shadow-lg rounded-4">
-      <div class="modal-header border-bottom">
-        <h6 class="modal-title fw-bold text-dark"><i class="ri-add-circle-line me-1 text-primary"></i> Add Customer Type</h6>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+<div class="modal fade" id="quick_add_customer_type_modal" tabindex="-1" aria-hidden="true" aria-labelledby="quickCustomerTypeTitle" style="z-index: 10950 !important;">
+  <div class="modal-dialog modal-dialog-centered" style="max-width: 440px;">
+    <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+      <div class="modal-header bg-light py-2 px-3 border-bottom">
+        <h6 class="modal-title fw-bold mb-0 text-dark" id="quickCustomerTypeTitle"><i class="ri-add-line me-1 text-primary"></i>Quick Add Customer Type</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-      <div class="modal-body py-3">
+      <div class="modal-body p-3">
         <div class="mb-3">
-          <label class="form-label fw-semibold">Type Name <span class="text-danger">*</span></label>
-          <input type="text" id="quick_customer_type_name" class="form-control" placeholder="e.g. Wholesaler, Mandi Trader" required>
+          <label for="quick_customer_type_name" class="form-label small fw-medium">Type Name <span class="text-danger">*</span></label>
+          <input type="text" id="quick_customer_type_name" class="form-control form-control-sm" placeholder="e.g. Wholesaler, Mandi Trader" required>
         </div>
-        <div class="mb-2">
-          <label class="form-label fw-semibold">Description</label>
-          <textarea id="quick_customer_type_desc" class="form-control" rows="2" placeholder="Optional description"></textarea>
+        <div class="mb-3">
+          <label for="quick_customer_type_desc" class="form-label small fw-medium">Description</label>
+          <textarea id="quick_customer_type_desc" class="form-control form-control-sm" rows="2" placeholder="Optional description"></textarea>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm w-100 fw-semibold mb-3" id="saveQuickCustomerTypeBtn" onclick="submitQuickAddCustomerType()">Save Customer Type</button>
+        <div class="border-top pt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+            <span class="fw-bold text-muted text-uppercase small">Existing Customer Types</span>
+            <span id="quickCustomerTypeCount" class="badge rounded-pill bg-light text-secondary border flex-shrink-0" aria-live="polite"></span>
+          </div>
+          <div id="quickCustomerTypeList" class="quick-master-items-list d-flex flex-column gap-1 overflow-auto rounded-2 p-2 border bg-light" style="max-height: 160px;"></div>
         </div>
       </div>
-      <div class="modal-footer border-top-0 pt-0">
-        <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Cancel</button>
-        <button type="button" class="btn btn-primary btn-sm px-3" id="saveQuickCustomerTypeBtn" onclick="submitQuickAddCustomerType()">Save</button>
+      <div class="modal-footer border-top py-2 px-3 bg-light">
+        <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Close</button>
       </div>
     </div>
   </div>
@@ -1195,6 +1200,82 @@
   }
 
   // 6. Quick Add Customer Type
+  function chooseSaleCustomerType(id) {
+    const select = document.getElementById('customerTypeSelect');
+    if (window.jQuery) {
+      $(select).val(String(id)).trigger('change');
+    } else {
+      select.value = String(id);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const modal = bootstrap.Modal.getInstance(document.getElementById('quick_add_customer_type_modal'));
+    if (modal) modal.hide();
+  }
+
+  function renderSaleCustomerTypes() {
+    const list = document.getElementById('quickCustomerTypeList');
+    const select = document.getElementById('customerTypeSelect');
+    const types = Array.from(select.options).filter(option => option.value && !option.disabled);
+    document.getElementById('quickCustomerTypeCount').textContent = types.length + (types.length === 1 ? ' type' : ' types');
+    list.textContent = types.length ? '' : 'No existing customer types.';
+    types.forEach(function(option) {
+      const row = document.createElement('div');
+      row.className = 'd-flex align-items-center justify-content-between gap-2 py-1 px-2 bg-white rounded border flex-shrink-0';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-link btn-sm text-dark text-decoration-none text-start text-truncate justify-content-start flex-grow-1 p-0';
+      button.textContent = option.textContent;
+      button.title = option.textContent;
+      button.addEventListener('click', () => chooseSaleCustomerType(option.value));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn btn-sm btn-outline-danger px-2 py-1 flex-shrink-0';
+      remove.title = 'Delete ' + option.textContent;
+      remove.setAttribute('aria-label', remove.title);
+      remove.innerHTML = '<i class="ri-delete-bin-line" aria-hidden="true"></i>';
+      remove.addEventListener('click', () => deleteSaleCustomerType(option.value, option.textContent, remove));
+      row.append(button, remove);
+      list.appendChild(row);
+    });
+  }
+
+  document.getElementById('quick_add_customer_type_modal').addEventListener('show.bs.modal', renderSaleCustomerTypes);
+
+  async function deleteSaleCustomerType(id, name, button) {
+    button.disabled = true;
+    try {
+      if (!await window.confirmQuickDelete(name, 'customer type')) return;
+
+      const body = new FormData();
+      body.append('item_type', 'customer_type');
+      body.append('item_id', id);
+      const response = await fetch("{% url 'quick_delete_master_item' %}", {
+        method: 'POST',
+        body: body,
+        headers: { 'X-CSRFToken': '{{ csrf_token }}', 'X-Requested-With': 'XMLHttpRequest' }
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        await window.showQuickDeleteError(result.error || 'Unable to delete this customer type.');
+        return;
+      }
+
+      document.querySelectorAll('#customerTypeSelect, #quick_cust_type_select').forEach(function(select) {
+        const wasSelected = select.value === String(id);
+        Array.from(select.options).filter(option => option.value === String(id)).forEach(option => option.remove());
+        if (wasSelected) select.value = '';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      if (window.quickMasterItemsCache) delete window.quickMasterItemsCache.customer_type;
+      renderSaleCustomerTypes();
+      if (window.showAppToast) window.showAppToast("Customer type '" + name + "' deleted.", 'success');
+    } catch (error) {
+      await window.showQuickDeleteError('Unable to delete this customer type.');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function submitQuickAddCustomerType() {
     let nameInput = document.getElementById('quick_customer_type_name');
     let descInput = document.getElementById('quick_customer_type_desc');
@@ -1224,27 +1305,23 @@
     .then(r => r.json())
     .then(data => {
       btn.disabled = false;
-      btn.innerHTML = 'Save';
+      btn.textContent = 'Save Customer Type';
 
       if (data.success) {
         let select = document.getElementById('customerTypeSelect');
-        let newOption = new Option(data.name, data.id, true, true);
-        select.add(newOption);
-        select.value = data.id;
+        if (!Array.from(select.options).some(option => option.value === String(data.id))) {
+          select.add(new Option(data.name, data.id));
+        }
 
         // Also add to quick customer modal select
         let modalSelect = document.getElementById('quick_cust_type_select');
-        if (modalSelect) {
-          modalSelect.add(new Option(data.name, data.id, false, false));
+        if (modalSelect && !Array.from(modalSelect.options).some(option => option.value === String(data.id))) {
+          modalSelect.add(new Option(data.name, data.id));
         }
 
         nameInput.value = '';
         descInput.value = '';
-        let modalEl = document.getElementById('quick_add_customer_type_modal');
-        let modalInstance = bootstrap.Modal.getInstance(modalEl);
-        if (modalInstance) {
-          modalInstance.hide();
-        }
+        chooseSaleCustomerType(data.id);
 
         if (window.showAppToast) {
           window.showAppToast("Customer Type '" + data.name + "' added successfully!", "success");
@@ -1255,7 +1332,7 @@
     })
     .catch(err => {
       btn.disabled = false;
-      btn.innerHTML = 'Save';
+      btn.textContent = 'Save Customer Type';
       console.error(err);
       alert('Error occurred while adding customer type.');
     });

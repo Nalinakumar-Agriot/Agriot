@@ -19,11 +19,13 @@
         }
     </style>
 {% endblock %}
+{% include "layout/partials/indian_phone_input.html" %}
 </head>
 <body>
 
     {% block content %}{% endblock %}
 
     <script src="{% static 'vendor/js/bootstrap.js' %}"></script>
+    <script src="{% static 'js/agriot-button-loader.js' %}"></script>
 </body>
 </html>

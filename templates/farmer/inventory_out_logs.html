@@ -1,6 +1,7 @@
 {% extends "layout/layout_vertical.html" %}
 {% load static %}
 {% load i18n %}
+{% load l10n %}
 {% block menu %}
     {% include "layout/partials/menu/farmer/vertical_menu.html" %}
 {% endblock %}
@@ -57,7 +58,7 @@
         <div class="d-flex align-items-center gap-2">
             <button type="button" class="btn btn-warning d-flex align-items-center gap-2 px-4 shadow-sm" id="returnStockBtn" disabled>
                 <i class="ri-arrow-go-back-line fs-5"></i>
-                Return Selected to Stock
+                Record Selected Returns
             </button>
         </div>
     </div>
@@ -78,6 +79,7 @@
                         <th class="fw-semibold py-3 text-uppercase small" style="font-size: 11px;">Item Name</th>
                         <th class="fw-semibold py-3 text-uppercase small" style="font-size: 11px;">Category</th>
                         <th class="fw-semibold py-3 text-uppercase small" style="font-size: 11px;">Quantity Out</th>
+                        <th class="fw-semibold py-3 text-uppercase small" style="font-size: 11px;">Return Quantity</th>
                         <th class="fw-semibold py-3 text-uppercase small" style="font-size: 11px;">Log Date</th>
                         <th class="fw-semibold py-3 text-uppercase small" style="font-size: 11px;">Notes / Reason</th>
                     </tr>
@@ -105,7 +107,31 @@
                             <span class="badge bg-label-primary px-3 py-1 rounded-pill" style="font-size: 10px;">{{ log.inventory.category }}</span>
                         </td>
                         <td>
-                            <span class="fw-bold text-danger" style="font-size: 13.5px;">-{{ log.quantity }} {{ log.inventory.unit }}</span>
+                            {% if log.is_machinery %}
+                                <span class="badge bg-label-warning">{{ log.inventory.status }}</span>
+                            {% else %}
+                                <span class="fw-bold text-danger">{{ log.quantity }} {{ log.inventory.unit }}</span>
+                                <small class="text-muted d-block">{{ log.remaining_quantity }} left to return</small>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if log.is_machinery %}
+                                <small class="text-muted">Mark Available</small>
+                            {% else %}
+                                <div class="return-qty-wrapper" style="min-width: 7.5rem; max-width: 9.5rem;">
+                                    <input type="number" class="form-control form-control-sm return-quantity"
+                                           aria-label="Return quantity for {{ log.inventory.item_name }}"
+                                           min="{% if log.is_tool %}1{% else %}0.01{% endif %}"
+                                           max="{{ log.remaining_quantity|unlocalize }}" step="{% if log.is_tool %}1{% else %}any{% endif %}"
+                                           value="{{ log.remaining_quantity|unlocalize }}"
+                                           data-max="{{ log.remaining_quantity|unlocalize }}"
+                                           data-unit="{{ log.inventory.unit|default:'' }}"
+                                           data-item="{{ log.inventory.item_name }}"
+                                           data-is-tool="{% if log.is_tool %}1{% else %}0{% endif %}"
+                                           required style="width: 7.5rem;">
+                                    <div class="return-qty-feedback text-danger fw-semibold mt-1 d-none" style="font-size: 11px; line-height: 1.2;"></div>
+                                </div>
+                            {% endif %}
                         </td>
                         <td>
                             <span class="text-muted small" style="font-size: 12px;">{{ log.log_date|date:"d N Y" }}</span>
@@ -116,7 +142,7 @@
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="6" class="text-center text-muted py-5">
+                        <td colspan="7" class="text-center text-muted py-5">
                             <i class="ri-inbox-line fs-1 d-block mb-2 text-light"></i>
                             No "Out" logs found in inventory.
                         </td>
@@ -135,33 +161,123 @@ $(document).ready(function () {
     const $checkboxes = $('.log-checkbox');
     const $returnBtn = $('#returnStockBtn');
 
-    // CSRF Token Helper
-    function getCookie(name) {
-        let cookieValue = null;
-        if (document.cookie && document.cookie !== '') {
-            const cookies = document.cookie.split(';');
-            for (let i = 0; i < cookies.length; i++) {
-                const cookie = cookies[i].trim();
-                if (cookie.substring(0, name.length + 1) === (name + '=')) {
-                    cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
-                    break;
-                }
+    const csrftoken = '{{ csrf_token }}';
+
+    // Validate a return quantity input against remaining balance
+    function validateReturnInput(input, autoClamp = false) {
+        const $input = $(input);
+        const $feedback = $input.closest('td').find('.return-qty-feedback');
+        const maxVal = parseFloat($input.attr('data-max'));
+        const unit = $input.attr('data-unit') || '';
+        const item = $input.attr('data-item') || 'Item';
+        const isTool = $input.attr('data-is-tool') === '1';
+        let rawVal = $input.val();
+        let val = parseFloat(rawVal);
+
+        if (isNaN(val) || rawVal.trim() === '') {
+            $input.addClass('is-invalid');
+            $feedback.removeClass('d-none text-warning text-success').addClass('text-danger d-block')
+                     .html('<i class="ri-error-warning-fill me-1"></i>Required');
+            return false;
+        }
+
+        if (val <= 0) {
+            $input.addClass('is-invalid');
+            $feedback.removeClass('d-none text-warning text-success').addClass('text-danger d-block')
+                     .html('<i class="ri-error-warning-fill me-1"></i>Must be &gt; 0');
+            return false;
+        }
+
+        if (isTool && !Number.isInteger(val)) {
+            if (autoClamp) {
+                val = Math.floor(val) || 1;
+                $input.val(val);
+            } else {
+                $input.addClass('is-invalid');
+                $feedback.removeClass('d-none text-warning text-success').addClass('text-danger d-block')
+                         .html('<i class="ri-error-warning-fill me-1"></i>Whole tools only');
+                return false;
             }
         }
-        return cookieValue;
-    }
-    const csrftoken = getCookie('csrftoken');
 
-    // Update Action Button state based on selection
+        if (!isNaN(maxVal) && val > maxVal) {
+            if (autoClamp) {
+                $input.val(maxVal);
+                $input.removeClass('is-invalid');
+                $feedback.removeClass('d-none text-danger').addClass('text-warning d-block')
+                         .html(`<i class="ri-alert-line me-1"></i>Capped to max (${maxVal} ${unit})`);
+                if (window.Toastify) {
+                    Toastify({
+                        text: `⚠️ Over not allowed: return capped at maximum available (${maxVal} ${unit})`,
+                        duration: 3500,
+                        gravity: "top",
+                        position: "right",
+                        style: { background: "#ea580c" }
+                    }).showToast();
+                }
+                setTimeout(() => { $feedback.addClass('d-none'); }, 3000);
+                return true;
+            } else {
+                $input.addClass('is-invalid');
+                $feedback.removeClass('d-none text-warning text-success').addClass('text-danger d-block')
+                         .html(`<i class="ri-close-circle-fill me-1"></i>Over not allowed! (Max: ${maxVal} ${unit})`);
+                return false;
+            }
+        }
+
+        // Valid
+        $input.removeClass('is-invalid');
+        $feedback.addClass('d-none').text('');
+        return true;
+    }
+
+    // Update Action Button state based on selection & validity
     function updateButtonState() {
-        const checkedCount = $('.log-checkbox:checked').length;
-        $returnBtn.prop('disabled', checkedCount === 0);
-        if (checkedCount > 0) {
-            $returnBtn.text(`Return Selected (${checkedCount}) to Stock`);
+        const $checked = $('.log-checkbox:checked');
+        const checkedCount = $checked.length;
+        let hasInvalid = false;
+        let overLimitCount = 0;
+
+        $checked.each(function () {
+            const input = $(this).closest('tr').find('.return-quantity')[0];
+            if (input) {
+                const maxVal = parseFloat($(input).attr('data-max'));
+                const val = parseFloat($(input).val());
+                if (isNaN(val) || val <= 0 || (!isNaN(maxVal) && val > maxVal)) {
+                    hasInvalid = true;
+                    if (!isNaN(maxVal) && val > maxVal) overLimitCount++;
+                }
+            }
+        });
+
+        if (checkedCount === 0) {
+            $returnBtn.prop('disabled', true).text('Record Selected Returns');
+            $returnBtn.removeClass('btn-danger').addClass('btn-warning');
+        } else if (hasInvalid) {
+            $returnBtn.prop('disabled', true);
+            $returnBtn.removeClass('btn-warning').addClass('btn-danger');
+            if (overLimitCount > 0) {
+                $returnBtn.text(`Over Limit: Fix Quantity (${checkedCount})`);
+            } else {
+                $returnBtn.text(`Invalid Quantity (${checkedCount})`);
+            }
         } else {
-            $returnBtn.text('Return Selected to Stock');
+            $returnBtn.prop('disabled', false).text(`Record Returns (${checkedCount})`);
+            $returnBtn.removeClass('btn-danger').addClass('btn-warning');
         }
     }
+
+    // Live validation while typing in return quantity
+    $(document).on('input', '.return-quantity', function () {
+        validateReturnInput(this, false);
+        updateButtonState();
+    });
+
+    // Auto-clamp to max when user finishes typing or clicks away
+    $(document).on('change blur', '.return-quantity', function () {
+        validateReturnInput(this, true);
+        updateButtonState();
+    });
 
     // Select All Checkbox logic
     $selectAll.on('change', function () {
@@ -178,16 +294,54 @@ $(document).ready(function () {
 
     // Return Stock click handler
     $returnBtn.on('click', function () {
-        const selectedIds = [];
-        $('.log-checkbox:checked').each(function () {
-            selectedIds.push(parseInt($(this).val()));
-        });
+        const returns = [];
+        for (const checkbox of document.querySelectorAll('.log-checkbox:checked')) {
+            const entry = {log_id: Number(checkbox.value)};
+            const input = checkbox.closest('tr').querySelector('.return-quantity');
+            if (input) {
+                const isValid = validateReturnInput(input, false);
+                const val = parseFloat(input.value);
+                const maxVal = parseFloat(input.getAttribute('data-max') || input.max);
+                const unit = input.getAttribute('data-unit') || '';
+                const item = input.getAttribute('data-item') || 'Item';
 
-        if (selectedIds.length === 0) return;
+                if (!isValid || isNaN(val) || val <= 0) {
+                    Swal.fire({
+                        title: 'Invalid Quantity',
+                        text: `Please enter a valid positive return quantity for "${item}".`,
+                        icon: 'warning',
+                        confirmButtonText: 'OK',
+                        customClass: { confirmButton: 'btn btn-primary' },
+                        buttonsStyling: false
+                    });
+                    input.focus();
+                    return;
+                }
+                if (!isNaN(maxVal) && val > maxVal) {
+                    Swal.fire({
+                        title: 'Over Return Not Allowed',
+                        text: `Return quantity (${val} ${unit}) cannot exceed the remaining returnable quantity (${maxVal} ${unit}) for "${item}".`,
+                        icon: 'error',
+                        confirmButtonText: 'Cap to Maximum',
+                        customClass: { confirmButton: 'btn btn-danger' },
+                        buttonsStyling: false
+                    }).then(() => {
+                        input.value = maxVal;
+                        validateReturnInput(input, false);
+                        updateButtonState();
+                        input.focus();
+                    });
+                    return;
+                }
+                entry.quantity = input.value;
+            }
+            returns.push(entry);
+        }
+        if (!returns.length) return;
 
         Swal.fire({
             title: 'Are you sure?',
-            text: "This will increase inventory quantities and mark these logs as 'In' (Returned).",
+            text: "This records the selected returns. Machinery is marked Available.",
             icon: 'warning',
             showCancelButton: true,
             confirmButtonColor: '#63771F',
@@ -214,7 +368,7 @@ $(document).ready(function () {
                 $.ajax({
                     url: "{% url 'return_out_logs_api' %}",
                     type: 'POST',
-                    data: JSON.stringify({ 'log_ids': selectedIds }),
+                    data: JSON.stringify({returns}),
                     contentType: 'application/json',
                     headers: { 'X-CSRFToken': csrftoken },
                     success: function (response) {

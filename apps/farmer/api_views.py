@@ -2,12 +2,16 @@ import base64
 import hmac
 import json
 import random
+import re
 import secrets
+from decimal import Decimal
 from datetime import datetime, timedelta
 from django.utils import timezone
 from django.contrib.auth.models import User
 from django.core.files.base import ContentFile
+from django.core import signing
 from django.db import IntegrityError, transaction
+
 from django.db.models import Q
 from rest_framework import status
 from rest_framework.views import APIView
@@ -20,11 +24,132 @@ from rest_framework.decorators import action
 from drf_yasg.utils import swagger_auto_schema
 from drf_yasg import openapi
 from apps.farmer.models import CropSplit
+from apps.farmer.acreage import (
+    active_crop_splits_for_farmer,
+    active_farms_for_farmer,
+    allocated_crop_acres,
+    format_acres,
+    parse_acres,
+    parse_package_acre_limit,
+    total_farmer_farm_acres,
+)
 from apps.farmer.models import FarmerCustomer, FarmerVendor, FarmerOutstanding
 from apps.farmer.serializers import (
     FarmerCustomerSerializer, FarmerVendorSerializer,
     FarmerOutstandingSerializer, CropSellSerializer
 )
+
+
+def _farm_is_inactive(farm):
+    if not farm:
+        return False
+    return (
+        str(getattr(farm, 'health_indicator', '')).strip().lower() == 'inactive'
+        or '[INACTIVE]' in str(getattr(farm, 'notes', '') or '')
+        or '[DOWNGRADE_INACTIVE]' in str(getattr(farm, 'notes', '') or '')
+    )
+
+
+def _inactive_farm_error(farm):
+    if _farm_is_inactive(farm):
+        return {
+            'success': False,
+            'error': (
+                f"Farm '{farm.land_name}' is permanently Inactive (View-Only); "
+                'its records cannot be changed.'
+            ),
+        }
+    return None
+
+
+def _inactive_crop_error(split):
+    if split and str(getattr(split, 'stage', '')).strip().lower() == 'inactive':
+        crop_name = split.crop.name if split.crop else 'Crop'
+        return (
+            f"{crop_name} is permanently Inactive (View-Only); "
+            'its records cannot be changed.'
+        )
+    return None
+
+
+def _inactive_transaction_error(
+    farmer, farms=None, split_ids=None, related_text=None,
+    check_linked_sales=True,
+):
+    from apps.farmer.models import Farm, LedgerTransaction
+
+    farms = farms or []
+    split_ids = list(split_ids or [])
+    related_text = list(related_text or [])
+
+    for farm in farms:
+        if farm is None:
+            continue
+        if not hasattr(farm, 'health_indicator'):
+            if not str(farm).strip().isdigit():
+                continue
+            farm = Farm.objects.filter(
+                id=int(farm),
+                farmer=farmer,
+            ).first()
+        error = _inactive_farm_error(farm)
+        if error:
+            return error['error']
+
+    for value in related_text:
+        if value:
+            split_ids.extend(
+                match.group(1)
+                for match in re.finditer(
+                    r'(?:CropSplit\s*#|Crop\s*Split\s*ID\s*:\s*)(\d+)',
+                    str(value),
+                    re.IGNORECASE,
+                )
+            )
+
+    for split_id in split_ids:
+        if not str(split_id).strip().isdigit():
+            continue
+        split = CropSplit.objects.filter(
+            id=int(split_id),
+            farm__farmer=farmer,
+        ).select_related('farm', 'crop').first()
+        if split is None:
+            continue
+        farm_error = _inactive_farm_error(split.farm)
+        if farm_error:
+            return farm_error['error']
+        crop_error = _inactive_crop_error(split)
+        if crop_error:
+            return crop_error
+
+    if check_linked_sales:
+        for value in related_text:
+            if not value:
+                continue
+            for match in re.finditer(
+                r'Linked Sale\s*#\s*(\d+)',
+                str(value),
+                re.IGNORECASE,
+            ):
+                linked_sale = LedgerTransaction.objects.filter(
+                    farmer=farmer,
+                    id=int(match.group(1)),
+                ).first()
+                if linked_sale is None:
+                    continue
+                error = _inactive_transaction_error(
+                    farmer,
+                    farms=[linked_sale.farm],
+                    related_text=[
+                        linked_sale.tags,
+                        linked_sale.description,
+                    ],
+                    check_linked_sales=False,
+                )
+                if error:
+                    return error
+    return None
 class StandardResultsSetPagination(PageNumberPagination):
     page_size = 10
     page_size_query_param = 'page_size'
@@ -38,8 +163,134 @@ from apps.farmer.serializers import (
 )
 from apps.superadmin.views import send_otp_sms
 from auth.models import Profile
-from apps.farmer.models import FarmerStaff 
+from apps.farmer.models import FarmerStaff
 from contextvars import ContextVar
+
+DRAWER_TAB_OPTIONS = {
+    'farm': ('tasks', 'consumption', 'expenses'),
+    'crop': ('crop_tasks', 'crop_consumption', 'crop_expenses'),
+}
+
+
+class DrawerTabPreferencesAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _resolve_owner(self, request):
+        profile_type = ACTIVE_PROFILE_TYPE.get()
+        if profile_type == 'manager':
+            manager = _get_user_staff_assignment(
+                request.user, manager_only=True
+            )
+            owner = manager.farmer if manager is not None else None
+            if owner is None or _is_inactive_login_status(owner.status):
+                return None
+
+            from apps.farmer.access import MODULE_ALIASES, subscription_modules
+
+            if 'Farms' not in subscription_modules(owner):
+                return None
+            permissions = set(manager.permissions or [])
+            if (
+                'ALL' not in permissions
+                and not permissions.intersection(MODULE_ALIASES['Farms'])
+            ):
+                return None
+            return owner
+
+        profile = getattr(request.user, 'profile', None)
+        if (
+            profile_type not in (None, 'farmer')
+            or profile is None
+            or profile.role != 'farmer'
+            or _is_inactive_login_status(profile.status)
+        ):
+            return None
+        return profile
+
+    @swagger_auto_schema(
+        operation_summary='Get farm and crop drawer tab visibility',
+        responses={200: openapi.Response('Drawer tab preferences')},
+        tags=['Mobile - 02. Profile & Subscription'],
+    )
+    def get(self, request):
+        owner = self._resolve_owner(request)
+        if owner is None:
+            return Response(
+                {'error': 'Farm access is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        stored = owner.drawer_tabs if isinstance(owner.drawer_tabs, dict) else {}
+        preferences = {}
+        for drawer, options in DRAWER_TAB_OPTIONS.items():
+            selected = stored.get(drawer, options)
+            if not isinstance(selected, list):
+                selected = options
+            preferences[drawer] = [
+                tab for tab in options if tab in selected
+            ]
+        return Response(preferences, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(
+        operation_summary='Save farm or crop drawer tab visibility',
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            required=['drawer', 'tabs'],
+            properties={
+                'drawer': openapi.Schema(type=openapi.TYPE_STRING),
+                'tabs': openapi.Schema(
+                    type=openapi.TYPE_ARRAY,
+                    items=openapi.Schema(type=openapi.TYPE_STRING),
+                ),
+            },
+        ),
+        responses={200: openapi.Response('Saved')},
+        tags=['Mobile - 02. Profile & Subscription'],
+    )
+    @transaction.atomic
+    def post(self, request):
+        owner = self._resolve_owner(request)
+        if owner is None:
+            return Response(
+                {'error': 'Farm access is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        drawer = request.data.get('drawer')
+        if drawer not in DRAWER_TAB_OPTIONS:
+            return Response(
+                {'error': 'Invalid drawer.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        tabs = request.data.get('tabs')
+        if not isinstance(tabs, list) or any(
+            not isinstance(tab, str) for tab in tabs
+        ):
+            return Response(
+                {'error': 'Tabs must be a list of tab keys.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        selected = set(tabs)
+        if not selected.issubset(DRAWER_TAB_OPTIONS[drawer]):
+            return Response(
+                {'error': 'Invalid tab.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        owner = Profile.objects.select_for_update().get(pk=owner.pk)
+        preferences = (
+            owner.drawer_tabs
+            if isinstance(owner.drawer_tabs, dict)
+            else {}
+        )
+        preferences[drawer] = sorted(selected)
+        owner.drawer_tabs = preferences
+        owner.save(update_fields=['drawer_tabs'])
+        return Response(
+            {'success': True, 'drawer': drawer, 'tabs': preferences[drawer]},
+            status=status.HTTP_200_OK,
+        )
+
 
 # Active profile type ('farmer' / 'manager') for the request currently being
 # processed, read from the JWT's 'profile_type' claim. It is populated centrally
@@ -47,6 +298,7 @@ from contextvars import ContextVar
 # ManagerPermissionsAPIView and AvailableProfilesAPIView so a switched-profile
 # token resolves to the correct farmer/manager profile.
 ACTIVE_PROFILE_TYPE = ContextVar('ACTIVE_PROFILE_TYPE', default=None)
+ACTIVE_STAFF_ID = ContextVar('ACTIVE_STAFF_ID', default=None)
 
 _original_api_view_initial = APIView.initial
 
@@ -65,6 +317,9 @@ def _initial_populating_active_profile(self, request, *args, **kwargs):
     ACTIVE_PROFILE_TYPE.set(
         payload.get('profile_type') if isinstance(payload, dict) else None
     )
+    ACTIVE_STAFF_ID.set(
+        payload.get('staff_id') if isinstance(payload, dict) else None
+    )
     return _original_api_view_initial(self, request, *args, **kwargs)
 
 
@@ -76,67 +331,71 @@ mobile_param = openapi.Parameter('mobile', in_=openapi.IN_FORM, description="10-
 otp_param = openapi.Parameter('otp', in_=openapi.IN_FORM, description="6-digit OTP received via SMS", type=openapi.TYPE_STRING, required=True)
 
 
+def _is_inactive_login_status(value):
+    return str(value or '').strip().lower() in {
+        '1', 'inactive', 'suspended', 'suspended locked', 'locked',
+    }
+
+
 def _resolve_login_user(mobile):
     """
-    Resolve a mobile-app login user.
+    Resolve a mobile-app login user, preferring a farmer account over staff.
 
-    Active farmer accounts and active manager-access staff may log in. Regular
-    employees and inactive/suspended accounts are rejected.
-    Returns (user, error_response_tuple). Exactly one of the two is non-None.
+    If no farmer account exists, only active staff with manager access may log
+    in. Returns (user, error_response_tuple); exactly one value is non-None.
     """
-    from apps.farmer.models import FarmerStaff
-
-    def is_inactive(value):
-        return str(value or '').strip().lower() in {
-            '1', 'inactive', 'suspended', 'suspended locked', 'locked',
-        }
-
-    staff = FarmerStaff.objects.filter(mobile_number=mobile).select_related('user', 'user__profile', 'farmer').first()
-    if staff is not None:
-        if is_inactive(staff.status):
-            return None, ({"error": "Your account has been suspended/locked. Access is disabled."},
-                          status.HTTP_403_FORBIDDEN)
-        if not staff.is_role_manager:
-            return None, ({"error": "Only staff with manager access can log in to the mobile app."},
-                          status.HTTP_403_FORBIDDEN)
-        user = staff.user
-        if user is None:
-            user = User.objects.filter(username=mobile).first()
-            if user is None:
-                user = User.objects.create(username=mobile)
-                user.set_unusable_password()
-                user.save()
-            staff.user = user
-            staff.save(update_fields=['user'])
-        if not hasattr(user, 'profile') or user.profile is None:
-            profile, _ = Profile.objects.get_or_create(user=user)
-            user.profile = profile
-        # Deliberately NOT checking user.is_active / user.profile.status
-        # here: the Django User and its farmer Profile are shared with the
-        # farmer side of this mobile number. Deactivating the farmer profile
-        # must not lock out an active manager (staff) account — the gates for
-        # this branch are staff.status + is_role_manager checked above.
-        if user.profile.mobile_number != mobile:
-            user.profile.mobile_number = mobile
-            user.profile.save(update_fields=['mobile_number'])
-        return user, None
+    staff_assignments = FarmerStaff.objects.filter(
+        mobile_number=mobile
+    ).select_related('user', 'user__profile', 'farmer').order_by('id')
 
     user = User.objects.filter(username=mobile).select_related('profile').first()
-    if user is None:
-        profile = Profile.objects.filter(
+    if getattr(getattr(user, 'profile', None), 'role', None) != 'farmer':
+        farmer_profile = Profile.objects.filter(
             mobile_number=mobile,
             role='farmer',
         ).select_related('user').first()
-        if profile is not None:
-            user = profile.user
+        user = farmer_profile.user if farmer_profile is not None else None
 
-    if user is None or not hasattr(user, 'profile') or user.profile is None \
-            or getattr(user.profile, 'role', None) != 'farmer':
-        return None, ({"error": "Farmer not found. Please register first."},
-                      status.HTTP_401_UNAUTHORIZED)
-    if not user.is_active or is_inactive(getattr(user.profile, 'status', '0')):
+    if user is not None and getattr(getattr(user, 'profile', None), 'role', None) == 'farmer':
+        if not user.is_active or _is_inactive_login_status(
+            getattr(user.profile, 'status', '0')
+        ):
+            return None, ({"error": "Your account has been suspended/locked. Access is disabled."},
+                          status.HTTP_403_FORBIDDEN)
+        return user, None
+
+    manager_assignments = list(staff_assignments.filter(is_role_manager=True))
+    staff = next(
+        (assignment for assignment in manager_assignments
+         if not _is_inactive_login_status(assignment.status)),
+        None,
+    )
+    if staff is None and manager_assignments:
         return None, ({"error": "Your account has been suspended/locked. Access is disabled."},
                       status.HTTP_403_FORBIDDEN)
+    if staff is None and staff_assignments.exists():
+        return None, ({"error": "Only staff with manager access can log in to the mobile app."},
+                      status.HTTP_403_FORBIDDEN)
+    if staff is None:
+        return None, ({"error": "Farmer not found. Please register first."},
+                      status.HTTP_401_UNAUTHORIZED)
+
+    user = staff.user
+    if user is None:
+        user = User.objects.filter(username=mobile).first()
+        if user is None:
+            user = User.objects.create(username=mobile)
+            user.set_unusable_password()
+            user.save()
+        staff.user = user
+        staff.save(update_fields=['user'])
+    if not hasattr(user, 'profile') or user.profile is None:
+        profile, _ = Profile.objects.get_or_create(user=user)
+        user.profile = profile
+    # A shared farmer profile's state must not override this manager assignment.
+    if user.profile.mobile_number != mobile:
+        user.profile.mobile_number = mobile
+        user.profile.save(update_fields=['mobile_number'])
     return user, None
 
 
@@ -144,17 +403,115 @@ def _get_user_staff_assignment(user, manager_only=False):
     staff_assignments = FarmerStaff.objects.filter(user=user)
     if manager_only:
         staff_assignments = staff_assignments.filter(is_role_manager=True)
+        staff_id = ACTIVE_STAFF_ID.get()
+        if ACTIVE_PROFILE_TYPE.get() == 'manager' and staff_id is not None:
+            staff_assignments = staff_assignments.filter(id=staff_id)
     return staff_assignments.select_related('farmer').order_by('id').first()
 
 
 def _manager_for_request(user):
     if ACTIVE_PROFILE_TYPE.get() == 'farmer':
         return None
-    return FarmerStaff.objects.filter(
+    managers = FarmerStaff.objects.filter(
         user=user,
         is_role_manager=True,
-        status='0',
-    ).select_related('farmer').order_by('id').first()
+    ).exclude(
+        status__in=['1', 'inactive', 'suspended', 'suspended locked', 'locked']
+    )
+    staff_id = ACTIVE_STAFF_ID.get()
+    if staff_id is not None:
+        managers = managers.filter(id=staff_id)
+    return managers.select_related('farmer').order_by('id').first()
+
+
+def _manager_visible_staff_queryset(queryset, user):
+    manager = _manager_for_request(user)
+    if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
+        return queryset.none()
+    if manager is None:
+        return queryset
+    return queryset.filter(
+        Q(id=manager.id)
+        | (
+            Q(reporting_manager=manager)
+            & ~Q(is_role_manager=True)
+            & ~Q(role__iexact='Manager')
+        )
+    )
+
+
+def _manager_task_queryset(queryset, user):
+    manager = _manager_for_request(user)
+    if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
+        return queryset.none()
+    if manager is None:
+        return queryset
+    return queryset.filter(
+        Q(assigned_worker_id=manager.id) |
+        Q(assigned_workers__id=manager.id)
+    ).distinct()
+
+
+def _manager_crop_assignment_query(manager):
+    return Q(supervisor_id=manager.id) | Q(supervisors__id=manager.id)
+
+
+def _manager_farm_assignment_scope(manager, farmer):
+    from apps.farmer.models import CropSplit, Farm
+
+    farm_ids = list(
+        Farm.objects.filter(
+            farmer=farmer,
+            managers=manager,
+        ).values_list('id', flat=True)
+    )
+    if not farm_ids:
+        return farm_ids, False
+
+    has_crop_assignments = CropSplit.objects.filter(
+        farm_id__in=farm_ids,
+    ).filter(
+        _manager_crop_assignment_query(manager),
+    ).exists()
+    return farm_ids, has_crop_assignments
+
+
+def _manager_visible_farms(user):
+    from django.db.models import Prefetch
+    from apps.farmer.models import CropSplit, Farm
+
+    manager = _manager_for_request(user)
+    if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
+        return Farm.objects.none()
+
+    farmer = get_farmer_profile(user)
+    queryset = Farm.objects.filter(
+        farmer=farmer,
+    ).select_related('state', 'district', 'taluk', 'crop_type')
+    if manager is None:
+        return queryset.prefetch_related('crops', 'splits__crop')
+
+    farm_ids, has_crop_assignments = _manager_farm_assignment_scope(
+        manager,
+        farmer,
+    )
+    if not farm_ids:
+        return queryset.prefetch_related('crops', 'splits__crop')
+
+    splits = CropSplit.objects.filter(
+        farm_id__in=farm_ids,
+    ).select_related('crop')
+    if has_crop_assignments:
+        splits = splits.filter(
+            _manager_crop_assignment_query(manager),
+        ).distinct()
+
+    return queryset.filter(
+        id__in=farm_ids,
+    ).prefetch_related(
+        'crops',
+        Prefetch('splits', queryset=splits),
+    )
 
 
 def get_farmer_profile(user):
@@ -183,6 +540,13 @@ def get_farmer_profile(user):
     if hasattr(user, 'profile'):
         return user.profile
     return None
+
+
+def _lock_farmer_acreage_profile(user):
+    profile = get_farmer_profile(user)
+    if profile is not None:
+        type(profile).objects.select_for_update().get(pk=profile.pk)
+    return profile
 
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10MB (matches website upload limit)
@@ -256,7 +620,7 @@ class FarmerSendOTPAPIView(APIView):
             user.profile.save(update_fields=['otp', 'otp_expiry_at'])
             print(f"DEBUG: OTP for {mobile} is {otp}")  # For debugging; remove in production
 
-            return Response({"message": "OTP sent successfully"}, status=status.HTTP_200_OK)
+            return Response({"message": "OTP sent successfully", "otp":otp}, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -380,7 +744,7 @@ class FarmerRegistrationAPIView(APIView):
                 {"error": f"Failed to send SMS: {message}"},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
-
+        print(f"DEBUG: OTP for {mobile} is {otp}")
         return Response(
             {
                 "message": "OTP sent successfully.",
@@ -513,12 +877,21 @@ class FarmerVerifyOTPAPIView(APIView):
                 from rest_framework_simplejwt.tokens import RefreshToken
                 refresh = RefreshToken.for_user(user)
                 # For staff, point at owning farmer profile; for farmers, own profile
-                staff_assignment = FarmerStaff.objects.filter(
-                    user=user, mobile_number=mobile, is_role_manager=True,
-                ).select_related('farmer').first()
+                staff_assignment = None
+                if getattr(user.profile, 'role', None) != 'farmer':
+                    staff_assignment = next(
+                        (assignment for assignment in FarmerStaff.objects.filter(
+                            user=user,
+                            mobile_number=mobile,
+                            is_role_manager=True,
+                        ).select_related('farmer').order_by('id')
+                         if not _is_inactive_login_status(assignment.status)),
+                        None,
+                    )
                 if staff_assignment is not None:
                     refresh['farmer_id'] = staff_assignment.farmer_id
                     refresh['profile_type'] = 'manager'
+                    refresh['staff_id'] = staff_assignment.id
                 else:
                     refresh['farmer_id'] = user.profile.id
                     refresh['profile_type'] = 'farmer'
@@ -811,10 +1184,10 @@ class FarmerSubscriptionAPIView(APIView):
 
     @swagger_auto_schema(
         operation_summary='Get Farmer Subscription Details',
-        operation_description='Returns all details of the active package/subscription for the authenticated farmer.',
+        operation_description='Returns the latest currently active, successfully paid subscription for the authenticated farmer.',
         responses={
             200: FarmerSubscriptionSerializer(),
-            404: openapi.Response('No active subscription found'),
+            404: openapi.Response('No active paid subscription found'),
             401: openapi.Response('Unauthorized')
         },
         tags=['Mobile - 02. Profile & Subscription']
@@ -824,9 +1197,14 @@ class FarmerSubscriptionAPIView(APIView):
         if profile is None:
             return Response({'error': 'Access denied: Not a farmer profile.'}, status=status.HTTP_403_FORBIDDEN)
 
-        subscription = Subscription.objects.filter(farmer=profile,).order_by('-created_at').first()
+        from apps.superadmin.subscription_utils import get_active_paid_subscription
+
+        subscription = get_active_paid_subscription(profile)
         if not subscription:
-            return Response({'error': 'No active subscription found for this farmer.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response(
+                {'error': 'No active paid subscription found for this farmer.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         serializer = FarmerSubscriptionSerializer(subscription)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -850,49 +1228,44 @@ class FarmerAvailableAcresAPIView(APIView):
         if profile is None:
             return Response({'error': 'Access denied: Not a farmer profile.'}, status=status.HTTP_403_FORBIDDEN)
 
-        subscription = Subscription.objects.filter(farmer=profile ).order_by('-created_at').first()
+        subscription = (
+            Subscription.objects.filter(
+                farmer=profile,
+                subscription_status='active',
+            )
+            .select_related('package')
+            .order_by('-created_at', '-id')
+            .first()
+        )
         if not subscription or not subscription.package:
             return Response({'error': 'No active subscription found for this farmer.'}, status=status.HTTP_404_NOT_FOUND)
 
-        from apps.farmer.models import Farm
-        import re
-
         package = subscription.package
-        max_acre_value = str(package.max_acre_support or '').strip()
-        max_acres = None
-        if max_acre_value.lower() != 'unlimited' and max_acre_value:
-            match = re.search(r'[\d\.]+', max_acre_value)
-            if match:
-                max_acres = float(match.group())
+        try:
+            max_acres = parse_package_acre_limit(package.max_acre_support)
+            used_acres = total_farmer_farm_acres(profile)
+        except ValueError as exc:
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        used_acres = 0.0
-        farm_count = Farm.objects.filter(farmer=profile).count()
+        active_farms = active_farms_for_farmer(profile)
+        farm_count = active_farms.count()
         manager_count = FarmerStaff.objects.filter(
             farmer=profile, is_role_manager=True
         ).count()
-        crop_count = 0 
-        for farm in Farm.objects.filter(farmer=profile):
-            crop_count += CropSplit.objects.filter( farm =farm).count() 
-            if not farm.total_area:
-                continue
-            match = re.search(r'[\d\.]+', str(farm.total_area))
-            if match:
-                try:
-                    used_acres += float(match.group())
-                except ValueError:
-                    pass
+        crop_count = active_crop_splits_for_farmer(profile).count()
 
-        available = None if max_acres is None else max(0.0, max_acres - used_acres)
+        available = (
+            None
+            if max_acres is None
+            else max(Decimal('0'), max_acres - used_acres)
+        )
 
         def to_display(value):
-            if value is None:
-                return 'Unlimited'
-            value_str = str(value)
-            if value_str.lower() == 'unlimited':
-                return 'Unlimited'
-            if value_str == '0' or value_str == '0.0' or value_str == '0.00':
-                return '0'
-            return value_str.rstrip('0').rstrip('.') if '.' in value_str else value_str
+            return 'Unlimited' if value is None else format_acres(value)
+
         def remaining_limit(value, used_count):
             limit_value = str('' if value is None else value).strip()
             if not limit_value or limit_value.lower() == 'unlimited':
@@ -903,7 +1276,7 @@ class FarmerAvailableAcresAPIView(APIView):
                 return 0
             return max(0, limit - used_count)
 
-     
+
         return Response({
             'package_id': package.id,
             'package_name': package.name,
@@ -913,8 +1286,8 @@ class FarmerAvailableAcresAPIView(APIView):
             'staff_limit': remaining_limit(package.my_users, manager_count),
             'manager_limit': remaining_limit(package.my_users, manager_count),
             'manager_count': manager_count,
-            'max_acre_limit': package.max_acre_support or 'Unlimited',
-            'max_package_acres': package.max_acre_support or 'Unlimited',
+            'max_acre_limit': to_display(max_acres),
+            'max_package_acres': to_display(max_acres),
             'available_acres': 'Unlimited' if available is None else to_display(available),
             'balance_acre_limit': 'Unlimited' if available is None else to_display(available),
             'used_acres': to_display(used_acres),
@@ -1009,6 +1382,68 @@ class PackageListAPIView(generics.ListAPIView):
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
 
+
+def _subscription_selection_ids(value, field_name):
+    if not isinstance(value, list):
+        raise ValidationError({field_name: 'Provide a list of IDs.'})
+
+    ids = []
+    for item in value:
+        if isinstance(item, bool):
+            raise ValidationError({field_name: 'IDs must be positive integers.'})
+        try:
+            item_id = int(item)
+        except (TypeError, ValueError):
+            raise ValidationError({field_name: 'IDs must be positive integers.'})
+        if item_id <= 0:
+            raise ValidationError({field_name: 'IDs must be positive integers.'})
+        if item_id not in ids:
+            ids.append(item_id)
+    return ids
+
+
+def _validate_subscription_keep_selection(requirements, keep_farm_ids, keep_crop_ids):
+    farm_ids = _subscription_selection_ids(keep_farm_ids, 'keep_farm_ids')
+    crop_ids = _subscription_selection_ids(keep_crop_ids, 'keep_crop_ids')
+    farms = {farm['id']: farm for farm in requirements['farms']}
+
+    if any(farm_id not in farms for farm_id in farm_ids):
+        raise ValidationError({'keep_farm_ids': 'Select only active farms from this account.'})
+
+    valid_crop_ids = {
+        crop['id']
+        for farm_id in farm_ids
+        for crop in farms[farm_id]['crops']
+    }
+    if any(crop_id not in valid_crop_ids for crop_id in crop_ids):
+        raise ValidationError({
+            'keep_crop_ids': 'Select only active crops within the farms you are keeping.'
+        })
+
+    max_lands = requirements['max_lands']
+    max_crops = requirements['max_crops']
+    max_acres = requirements['max_acres']
+    selected_area = sum(farms[farm_id]['area'] for farm_id in farm_ids)
+
+    if max_lands is not None and len(farm_ids) > max_lands:
+        raise ValidationError({
+            'keep_farm_ids': f'Select at most {max_lands} farm(s) for this package.'
+        })
+    if max_crops is not None and len(crop_ids) > max_crops:
+        raise ValidationError({
+            'keep_crop_ids': f'Select at most {max_crops} crop(s) for this package.'
+        })
+    if max_acres is not None and selected_area > max_acres + 0.001:
+        raise ValidationError({
+            'keep_farm_ids': f'Selected farms exceed the {max_acres} acre package limit.'
+        })
+    if farms and (max_lands is None or max_lands >= 1) and not farm_ids:
+        raise ValidationError({'keep_farm_ids': 'Select at least one farm.'})
+    if valid_crop_ids and max_crops != 0 and not crop_ids:
+        raise ValidationError({'keep_crop_ids': 'Select at least one crop to keep active.'})
+    return farm_ids, crop_ids
+
+
 class FarmerSwitchPlanAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -1040,6 +1475,11 @@ class FarmerSwitchPlanAPIView(APIView):
             )
 
         action = str(request.data.get('action') or 'initiate').strip().lower()
+        if _manager_for_request(request.user) and action != 'quote':
+            return Response(
+                {'error': 'Only the farm owner can manage subscription plans.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if action == 'cancel_scheduled_switch':
             ok, message = cancel_scheduled_subscription_switch(farmer)
             if not ok:
@@ -1085,6 +1525,30 @@ class FarmerSwitchPlanAPIView(APIView):
             '1',
             'yes',
         )
+        from apps.superadmin.subscription_utils import check_package_downgrade_requirements
+
+        requirements = check_package_downgrade_requirements(farmer, package)
+        keep_farm_ids = request.data.get('keep_farm_ids')
+        keep_crop_ids = request.data.get('keep_crop_ids')
+        if requirements.get('requires_selection'):
+            if keep_farm_ids is None and keep_crop_ids is None:
+                return Response({
+                    'success': False,
+                    **requirements,
+                }, status=status.HTTP_200_OK)
+            if keep_farm_ids is None or keep_crop_ids is None:
+                raise ValidationError({
+                    'keep_farm_ids': 'Both farm and crop selections are required.'
+                })
+            keep_farm_ids, keep_crop_ids = _validate_subscription_keep_selection(
+                requirements,
+                keep_farm_ids,
+                keep_crop_ids,
+            )
+        else:
+            keep_farm_ids = None
+            keep_crop_ids = None
+
         ok, message, quote, order_payload = initiate_farmer_subscription_order(
             farmer_profile=farmer,
             user=request.user,
@@ -1096,6 +1560,17 @@ class FarmerSwitchPlanAPIView(APIView):
             return Response(
                 {'error': message, 'quote': quote},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+        if keep_farm_ids is not None:
+            order_payload['selection_token'] = signing.dumps(
+                {
+                    'farmer_id': farmer.id,
+                    'package_id': package.id,
+                    'order_id': order_payload.get('order_id'),
+                    'keep_farm_ids': keep_farm_ids,
+                    'keep_crop_ids': keep_crop_ids,
+                },
+                salt='farmer-subscription-selection',
             )
         return Response({'success': True, **order_payload})
 
@@ -1131,6 +1606,11 @@ class FarmerVerifyPaymentAPIView(APIView):
         if farmer is None:
             return Response(
                 {"error": "Farmer profile not found."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if _manager_for_request(request.user):
+            return Response(
+                {'error': 'Only the farm owner can manage subscription plans.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -1178,6 +1658,52 @@ class FarmerVerifyPaymentAPIView(APIView):
         billing_cycle = normalize_billing_cycle(
             data.get('billing_cycle') or pending_subscription.billing_cycle
         )
+        from apps.superadmin.subscription_utils import check_package_downgrade_requirements
+
+        requirements = check_package_downgrade_requirements(farmer, package)
+        keep_farm_ids = None
+        keep_crop_ids = None
+        selection_token = str(data.get('selection_token') or '').strip()
+        if selection_token:
+            try:
+                selection = signing.loads(
+                    selection_token,
+                    salt='farmer-subscription-selection',
+                    max_age=24 * 60 * 60,
+                )
+            except signing.SignatureExpired:
+                return Response(
+                    {'error': 'Farm and crop selection expired. Restart plan checkout.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            except signing.BadSignature:
+                return Response(
+                    {'error': 'Invalid farm and crop selection.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if (
+                selection.get('farmer_id') != farmer.id
+                or selection.get('package_id') != package.id
+                or selection.get('order_id') != order_id
+            ):
+                return Response(
+                    {'error': 'Farm and crop selection does not match this order.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            keep_farm_ids, keep_crop_ids = _validate_subscription_keep_selection(
+                requirements,
+                selection.get('keep_farm_ids'),
+                selection.get('keep_crop_ids'),
+            )
+        elif requirements.get('requires_selection'):
+            return Response(
+                {
+                    'error': 'Select which farms and crops to keep before completing this plan change.',
+                    'requires_selection': True,
+                    **requirements,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         is_renewal = str(data.get('is_renewal') or '').lower() in (
             'true',
             '1',
@@ -1193,6 +1719,8 @@ class FarmerVerifyPaymentAPIView(APIView):
             is_renewal=is_renewal,
             mobile_number=str(data.get('mobile_number') or farmer.mobile_number or ''),
             request=request,
+            keep_farm_ids=keep_farm_ids,
+            keep_crop_ids=keep_crop_ids,
         )
         if not ok or subscription is None:
             return Response(
@@ -1226,6 +1754,65 @@ from apps.farmer.serializers import FarmSerializer
 farm_search_param = openapi.Parameter('search', openapi.IN_QUERY, description='Search farms by name, address, state/district/taluk, crop type or crop-split crop name', type=openapi.TYPE_STRING)
 farm_health_param = openapi.Parameter('health', openapi.IN_QUERY, description='Filter by health indicator (e.g., Excellent, Good, Needs Attention)', type=openapi.TYPE_STRING)
 farm_region_param = openapi.Parameter('region', openapi.IN_QUERY, description='Filter by state or district name', type=openapi.TYPE_STRING)
+
+
+class ActiveFarmsDropdownAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_summary='List Active Farms for Forms',
+        operation_description=(
+            'Returns only active, non-inactive farms for farm dropdowns used by '
+            'tasks, activities, consumption, expenses, sales, and inventory forms.'
+        ),
+        tags=['Mobile - 03. Farm & Land Management'],
+    )
+    def get(self, request):
+        from apps.farmer.models import Farm
+
+        manager = _manager_for_request(request.user)
+        if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
+            return Response([], status=status.HTTP_200_OK)
+
+        profile = get_farmer_profile(request.user)
+        if profile is None:
+            return Response([], status=status.HTTP_200_OK)
+
+        farms = Farm.objects.filter(
+            farmer=profile,
+        ).exclude(
+            health_indicator__iexact='Inactive',
+        ).exclude(
+            notes__icontains='[INACTIVE]',
+        ).exclude(
+            notes__icontains='[DOWNGRADE_INACTIVE]',
+        ).select_related(
+            'state', 'district', 'taluk', 'crop_type'
+        ).order_by('land_name', 'id')
+
+        if manager is not None:
+            assigned_farm_ids, _ = _manager_farm_assignment_scope(
+                manager,
+                profile,
+            )
+            if assigned_farm_ids:
+                farms = farms.filter(id__in=assigned_farm_ids)
+
+        results = []
+        for farm in farms:
+            results.append({
+                'id': farm.id,
+                'land_name': farm.land_name,
+                'name': farm.land_name,
+                'total_area': str(farm.total_area or 0),
+                'address': farm.address or '',
+                'health_indicator': farm.health_indicator or 'Good',
+                'is_inactive': False,
+                'state_name': farm.state.name if farm.state else '',
+                'district_name': farm.district.name if farm.district else '',
+                'taluk_name': farm.taluk.name if farm.taluk else '',
+            })
+        return Response(results, status=status.HTTP_200_OK)
 
 
 class FarmListCreateAPIView(generics.ListCreateAPIView):
@@ -1292,27 +1879,7 @@ class FarmListCreateAPIView(generics.ListCreateAPIView):
         return super().post(request, *args, **kwargs)
 
     def get_queryset(self):
-        from django.db.models import Prefetch
-
-        manager = _manager_for_request(self.request.user)
-        if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
-            return Farm.objects.none()
-
-        qs = Farm.objects.filter(
-            farmer=get_farmer_profile(self.request.user),
-        ).select_related('state', 'district', 'taluk', 'crop_type')
-        if manager:
-            qs = qs.filter(splits__supervisors=manager).distinct().prefetch_related(
-                'crops',
-                Prefetch(
-                    'splits',
-                    queryset=CropSplit.objects.filter(
-                        supervisors=manager,
-                    ).select_related('crop'),
-                ),
-            )
-        else:
-            qs = qs.prefetch_related('crops', 'splits__crop')
+        qs = _manager_visible_farms(self.request.user)
         qs = qs.order_by('-id')
 
         # Server-side filters (mobile forming list — no client-side filtering).
@@ -1328,19 +1895,65 @@ class FarmListCreateAPIView(generics.ListCreateAPIView):
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
+        context['farmer_profile'] = get_farmer_profile(self.request.user)
         manager = _manager_for_request(self.request.user)
         if manager is not None:
             context['manager_staff_id'] = manager.id
         return context
 
+    def create(self, request, *args, **kwargs):
+        with transaction.atomic():
+            _lock_farmer_acreage_profile(request.user)
+            return super().create(request, *args, **kwargs)
+
     def perform_create(self, serializer):
         # Automatically assign the effective farmer (staff resolve to owning farmer)
-        serializer.save(farmer=get_farmer_profile(self.request.user))
+        farmer = get_farmer_profile(self.request.user)
+        active_mgr = _manager_for_request(self.request.user)
+        manager_ids = serializer.validated_data.get('managers') or []
+        if farmer is not None and manager_ids:
+            allowed = set(
+                FarmerStaff.objects.filter(
+                    farmer=farmer
+                ).values_list('id', flat=True)
+            )
+            manager_ids = [
+                staff for staff in manager_ids if staff.id in allowed
+            ]
+            serializer.validated_data['managers'] = manager_ids
+        if active_mgr is not None and not manager_ids:
+            serializer.save(
+                farmer=farmer,
+                created_by_staff=active_mgr,
+                managers=[active_mgr],
+            )
+        elif active_mgr is not None:
+            serializer.save(farmer=farmer, created_by_staff=active_mgr)
+        else:
+            serializer.save(farmer=farmer)
 
 
 class FarmRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = FarmSerializer
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['farmer_profile'] = get_farmer_profile(self.request.user)
+        return context
+
+    def update(self, request, *args, **kwargs):
+        with transaction.atomic():
+            _lock_farmer_acreage_profile(request.user)
+            return super().update(request, *args, **kwargs)
+
+    def perform_update(self, serializer):
+        inactive_farm_error = _inactive_farm_error(
+            serializer.instance
+        )
+        if inactive_farm_error:
+            raise ValidationError(inactive_farm_error['error'])
+        super().perform_update(serializer)
 
     @swagger_auto_schema(
         operation_summary='Retrieve Farm Details (Mobile)',
@@ -1365,30 +1978,20 @@ class FarmRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
 
         block_reason = farm_delete_block_reason(farm)
         if block_reason:
-            return Response({'error': block_reason}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({
+                'success': False,
+                'has_dependencies': True,
+                'farm_id': farm.id,
+                'land_name': farm.land_name,
+                'error': (
+                    f"{block_reason} You can mark it as Inactive instead "
+                    "to preserve records."
+                ),
+            }, status=status.HTTP_400_BAD_REQUEST)
         return super().delete(request, *args, **kwargs)
 
     def get_queryset(self):
-        from django.db.models import Prefetch
-
-        manager = _manager_for_request(self.request.user)
-        if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
-            return Farm.objects.none()
-
-        qs = Farm.objects.filter(
-            farmer=get_farmer_profile(self.request.user),
-        ).select_related('state', 'district', 'taluk', 'crop_type')
-        if manager:
-            return qs.filter(splits__supervisors=manager).distinct().prefetch_related(
-                'crops',
-                Prefetch(
-                    'splits',
-                    queryset=CropSplit.objects.filter(
-                        supervisors=manager,
-                    ).select_related('crop'),
-                ),
-            )
-        return qs.prefetch_related('crops', 'splits__crop')
+        return _manager_visible_farms(self.request.user)
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -1437,6 +2040,12 @@ priority_param = openapi.Parameter('priority', openapi.IN_QUERY, description="Fi
 worker_id_param = openapi.Parameter('worker_id', openapi.IN_QUERY, description="Filter by Assigned Worker ID", type=openapi.TYPE_INTEGER)
 date_from_param = openapi.Parameter('date_from', openapi.IN_QUERY, description="Filter tasks active on/after this date (YYYY-MM-DD)", type=openapi.TYPE_STRING)
 date_to_param = openapi.Parameter('date_to', openapi.IN_QUERY, description="Filter tasks active on/before this date (YYYY-MM-DD)", type=openapi.TYPE_STRING)
+task_type_param = openapi.Parameter(
+    'task_type',
+    openapi.IN_QUERY,
+    description="Filter task links: 'farm_crop' or 'other' (no farm or crop)",
+    type=openapi.TYPE_STRING,
+)
 task_search_param = openapi.Parameter('search', openapi.IN_QUERY, description="Search in task title and description (icontains)", type=openapi.TYPE_STRING)
 status_in_param = openapi.Parameter('status_in', openapi.IN_QUERY, description="Comma-separated statuses, e.g. 'Pending,In Progress' (OR match)", type=openapi.TYPE_STRING)
 worker_name_param = openapi.Parameter('worker_name', openapi.IN_QUERY, description="Filter by assigned worker name (icontains, single or multi-assigned)", type=openapi.TYPE_STRING)
@@ -1457,16 +2066,27 @@ class CropSplitViewSet(viewsets.ModelViewSet):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        farm_id = self.request.query_params.get('farm_id')
-        stage = self.request.query_params.get('stage')
-        is_active = self.request.query_params.get('is_active')
-
-        qs = CropSplit.objects.filter(farm__farmer=get_farmer_profile(self.request.user))
         manager = _manager_for_request(self.request.user)
         if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
             return CropSplit.objects.none()
+
+        farm_id = self.request.query_params.get('farm_id')
+        stage = self.request.query_params.get('stage')
+        is_active = self.request.query_params.get('is_active')
+        farmer = get_farmer_profile(self.request.user)
+        qs = CropSplit.objects.filter(farm__farmer=farmer)
         if manager is not None:
-            qs = qs.filter(supervisors=manager).order_by('-id')
+            farm_ids, has_crop_assignments = _manager_farm_assignment_scope(
+                manager,
+                farmer,
+            )
+            if farm_ids:
+                qs = qs.filter(farm_id__in=farm_ids)
+                if has_crop_assignments:
+                    qs = qs.filter(
+                        _manager_crop_assignment_query(manager),
+                    ).distinct()
+            qs = qs.order_by('-id')
         if farm_id:
             qs = qs.filter(farm_id=farm_id)
         if stage:
@@ -1480,13 +2100,38 @@ class CropSplitViewSet(viewsets.ModelViewSet):
 
         return qs
 
+    def create(self, request, *args, **kwargs):
+        with transaction.atomic():
+            _lock_farmer_acreage_profile(request.user)
+            return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        with transaction.atomic():
+            _lock_farmer_acreage_profile(request.user)
+            return super().update(request, *args, **kwargs)
+
     def destroy(self, request, *args, **kwargs):
         split = self.get_object()
+        inactive_crop_error = _inactive_crop_error(split)
+        if inactive_crop_error:
+            return Response(
+                {'success': False, 'error': inactive_crop_error},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         from apps.farmer.deletion_rules import crop_split_delete_block_reason
 
         block_reason = crop_split_delete_block_reason(split)
         if block_reason:
-            return Response({'error': block_reason}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({
+                'success': False,
+                'has_dependencies': True,
+                'split_id': split.id,
+                'crop_name': split.crop.name if split.crop else 'Crop',
+                'error': (
+                    f"{block_reason} Mark the crop as Inactive to preserve "
+                    'its records.'
+                ),
+            }, status=status.HTTP_400_BAD_REQUEST)
         return super().destroy(request, *args, **kwargs)
 
     def _crop_activity_operator(self, split):
@@ -1521,19 +2166,20 @@ class CropSplitViewSet(viewsets.ModelViewSet):
         )
 
     def perform_create(self, serializer):
-        # Normalize harvest flushes like the website does:
-        # single -> 1 flush, multiple -> 3 flushes when not provided.
+        farm = serializer.validated_data.get('farm')
+        if farm is not None:
+            inactive_farm_error = _inactive_farm_error(farm)
+            if inactive_farm_error:
+                raise ValidationError(inactive_farm_error['error'])
         h_type = self.request.data.get('harvest_type') or 'single'
-        is_multi = h_type in ['multiple', 'Multiple Harvest']
-        tf_raw = self.request.data.get('total_flushes')
-        try:
-            total_flushes = max(1, min(50, int(tf_raw))) if tf_raw not in [None, ''] else (3 if is_multi else 1)
-        except (TypeError, ValueError):
-            total_flushes = 3 if is_multi else 1
+        is_multi = str(h_type).strip().lower() in {
+            'multiple',
+            'multiple harvest',
+        }
         supervisor_ids = self._supervisor_ids()
         split = serializer.save(
             harvest_type=h_type,
-            total_flushes=total_flushes,
+            total_flushes=None if is_multi else 1,
             supervisor=self._primary_supervisor(supervisor_ids),
         )
         self._assign_supervisors(split, supervisor_ids)
@@ -1582,6 +2228,16 @@ class CropSplitViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         instance = serializer.instance
+        inactive_farm_error = _inactive_farm_error(instance.farm)
+        if inactive_farm_error:
+            raise ValidationError(inactive_farm_error['error'])
+        if (
+            'stage' in serializer.validated_data
+            and serializer.validated_data['stage'] != instance.stage
+        ):
+            raise ValidationError({
+                'stage': 'Use the crop status action to change a crop stage.'
+            })
         detail_fields = (
             'crop_id',
             'acreage',
@@ -1701,7 +2357,10 @@ class CropSplitViewSet(viewsets.ModelViewSet):
         from django.db.models import Q
 
         # 1. Associated tasks
-        tasks_qs = FarmTask.objects.filter(associated_split=split).select_related('assigned_worker').order_by('-id')
+        tasks_qs = _manager_task_queryset(
+            FarmTask.objects.filter(associated_split=split),
+            request.user,
+        ).select_related('assigned_worker').order_by('-id')
         task_data = FarmTaskSerializer(tasks_qs, many=True).data
         total_tasks = tasks_qs.count()
         pending_tasks = tasks_qs.filter(status__iexact='Pending').count()
@@ -1722,7 +2381,7 @@ class CropSplitViewSet(viewsets.ModelViewSet):
         total_consumption = sum(float(a.amount or 0) for a in activities_qs)
         fleet_consumption = sum(
             float(a.amount or 0) for a in activities_qs
-            if any(w in ((a.notes or '') + ' ' + (a.asset_name or '') + ' ' + (a.quantity_metric or '')).lower() 
+            if any(w in ((a.notes or '') + ' ' + (a.asset_name or '') + ' ' + (a.quantity_metric or '')).lower()
                    for w in ['vehicle', 'fleet', 'tool', 'fuel', 'tractor', 'hour', 'machin', 'equip'])
         )
         warehouse_consumption = max(0.0, total_consumption - fleet_consumption)
@@ -1755,7 +2414,9 @@ class CropSplitViewSet(viewsets.ModelViewSet):
             'latitude': float(farm.latitude) if farm.latitude else None,
             'longitude': float(farm.longitude) if farm.longitude else None,
             'locations': farm.district.name if farm.district else (farm.state.name if farm.state else ''),
-            'health': getattr(farm, 'health', 'Good'),
+            'health': getattr(farm, 'health_indicator', 'Good'),
+            'health_indicator': getattr(farm, 'health_indicator', 'Good'),
+            'is_inactive': _farm_is_inactive(farm),
         }
 
         # 5. Sold splits history
@@ -1824,10 +2485,18 @@ class CropSplitViewSet(viewsets.ModelViewSet):
 
     @swagger_auto_schema(method='post', tags=['Mobile - 04. Crop Splits & Cultivation'], operation_description="Advance crop stages, start a multiple-harvest flush with action=next_flush, complete a crop with action=complete, or toggle Active/Inactive status.")
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def advance(self, request, pk=None):
         import re as _re
         from apps.farmer.models import FarmActivity
+        farmer_prof = _lock_farmer_acreage_profile(request.user)
         split = self.get_object()
+        inactive_farm_error = _inactive_farm_error(split.farm)
+        if inactive_farm_error:
+            return Response(
+                inactive_farm_error,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         crop_name = split.crop.name if split.crop else 'Crop'
         toggle_action = request.data.get('action')
         target_stage = request.data.get('stage')
@@ -1843,12 +2512,16 @@ class CropSplitViewSet(viewsets.ModelViewSet):
             notes = str(split.crop_notes or '')
             if '[ALL_FLUSHES_COMPLETED]' not in notes:
                 split.crop_notes = f'{notes} [ALL_FLUSHES_COMPLETED]'.strip()
-            split.stage = 'Harvested'
+            is_multiple_harvest = str(split.harvest_type or 'single').strip().lower() in {
+                'multiple',
+                'multiple harvest',
+            }
+            split.stage = 'Harvested' if is_multiple_harvest else 'Inactive'
             split.save()
             return Response({
                 'success': True,
-                'stage': 'Harvested',
-                'new_stage': 'Harvested',
+                'stage': split.stage,
+                'new_stage': split.stage,
                 'is_completed': True,
                 'current_flush': split.current_flush,
                 'harvest_type': split.harvest_type,
@@ -1886,13 +2559,76 @@ class CropSplitViewSet(viewsets.ModelViewSet):
 
         # 1. Active / Inactive toggle (same as web advance_crop_split)
         if toggle_action in ['toggle_status', 'set_active', 'set_inactive'] or target_stage in ['Active', 'Inactive']:
+            from apps.farmer.views import _get_crop_action_state
+            action_state = _get_crop_action_state(split, get_farmer_profile(request.user))
+            confirm_inactive = str(
+                request.data.get('confirm_inactive', '')
+            ).lower() == 'true'
             is_activating = (
                 toggle_action == 'set_active'
                 or target_stage == 'Active'
                 or (toggle_action == 'toggle_status' and split.stage == 'Inactive')
             )
-            farmer_prof = get_farmer_profile(request.user)
             if is_activating:
+                if split.stage == 'Inactive' or action_state['has_actions']:
+                    return Response({
+                        'success': False,
+                        'is_permanently_inactive': True,
+                        'can_reactivate': False,
+                        'action_reasons': action_state['action_reasons'],
+                        'error': (
+                            f"'{crop_name}' is permanently inactive and cannot be reactivated."
+                        ),
+                    }, status=400)
+                if farmer_prof is None:
+                    return Response(
+                        {
+                            'success': False,
+                            'error': 'A farmer profile is required to activate crops.',
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                farm_area = parse_acres(split.farm.total_area)
+                split_acres = parse_acres(split.acreage)
+                if (
+                    farm_area is None
+                    or farm_area <= 0
+                    or split_acres is None
+                    or split_acres <= 0
+                ):
+                    return Response(
+                        {
+                            'success': False,
+                            'error': 'The farm and crop must have valid acreage before activation.',
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                try:
+                    other_allocated_acres = allocated_crop_acres(
+                        split.farm,
+                        exclude_split_id=split.pk,
+                    )
+                except ValueError as exc:
+                    return Response(
+                        {'success': False, 'error': str(exc)},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if other_allocated_acres + split_acres > farm_area:
+                    return Response(
+                        {
+                            'success': False,
+                            'acreage_limit_reached': True,
+                            'farm_acres': format_acres(farm_area),
+                            'allocated_acres': format_acres(other_allocated_acres),
+                            'crop_acres': format_acres(split_acres),
+                            'error': (
+                                'This crop cannot be activated because its acreage '
+                                'exceeds the farm area that remains available.'
+                            ),
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 # Subscription active-crop limit check
                 active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
                 if active_sub and active_sub.package:
@@ -1901,7 +2637,11 @@ class CropSplitViewSet(viewsets.ModelViewSet):
                         match_crop = _re.search(r'\d+', max_crops_str)
                         if match_crop:
                             max_crops = int(match_crop.group())
-                            current_active_crops = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(id=split.id).exclude(stage='Inactive').count()
+                            current_active_crops = (
+                                active_crop_splits_for_farmer(farmer_prof)
+                                .exclude(id=split.id)
+                                .count()
+                            )
                             if current_active_crops >= max_crops:
                                 return Response({
                                     'success': False,
@@ -1942,6 +2682,21 @@ class CropSplitViewSet(viewsets.ModelViewSet):
                 })
 
             # Deactivate -> Inactive
+            if (
+                split.stage != 'Inactive'
+                and not confirm_inactive
+            ):
+                return Response({
+                    'success': False,
+                    'requires_confirmation': True,
+                    'crop_name': crop_name,
+                    'action_reasons': action_state['action_reasons'],
+                    'error': (
+                        f"Mark '{crop_name}' inactive? It will become view-only "
+                        'and cannot be activated again.'
+                    ),
+                }, status=400)
+
             notes = str(split.crop_notes or '')
             notes = _re.sub(r'\[PREV_STAGE:[^\]]+\]', '', notes).strip()
             if split.stage != 'Inactive':
@@ -1964,6 +2719,10 @@ class CropSplitViewSet(viewsets.ModelViewSet):
                 'is_active': False,
                 'stage': 'Inactive',
                 'new_stage': 'Inactive',
+                'has_actions': action_state['has_actions'],
+                'action_reasons': action_state['action_reasons'],
+                'is_permanently_inactive': True,
+                'can_reactivate': False,
                 'current_flush': split.current_flush,
                 'harvest_type': split.harvest_type,
                 'message': 'Crop marked as Inactive.',
@@ -2083,7 +2842,11 @@ class CropSplitViewSet(viewsets.ModelViewSet):
             or 'Ton'
         )
         split.expected_yield_unit = unit_str
-        split.stage = 'Harvested'
+        is_multiple_harvest = str(split.harvest_type or 'single').strip().lower() in {
+            'multiple',
+            'multiple harvest',
+        }
+        split.stage = 'Harvested' if is_multiple_harvest else 'Inactive'
         split.yield_tons = yield_tons
         if price_per_mt is not None:
             split.price_per_mt = price_per_mt
@@ -2799,7 +3562,7 @@ class ConsumptionViewSet(viewsets.ModelViewSet):
             return 0.0
 
 
-@method_decorator(name='list', decorator=swagger_auto_schema(tags=['Mobile - 03. Farm & Land Management'], manual_parameters=[farm_id_param, status_param, status_in_param, priority_param, worker_id_param, worker_name_param, task_search_param, date_from_param, date_to_param]))
+@method_decorator(name='list', decorator=swagger_auto_schema(tags=['Mobile - 03. Farm & Land Management'], manual_parameters=[farm_id_param, status_param, status_in_param, priority_param, worker_id_param, worker_name_param, task_search_param, date_from_param, date_to_param, task_type_param]))
 @method_decorator(name='create', decorator=swagger_auto_schema(tags=['Mobile - 03. Farm & Land Management']))
 @method_decorator(name='retrieve', decorator=swagger_auto_schema(tags=['Mobile - 03. Farm & Land Management']))
 @method_decorator(name='update', decorator=swagger_auto_schema(tags=['Mobile - 03. Farm & Land Management']))
@@ -2821,6 +3584,7 @@ class FarmTaskViewSet(viewsets.ModelViewSet):
         search = self.request.query_params.get('search')
         date_from = self.request.query_params.get('date_from')
         date_to = self.request.query_params.get('date_to')
+        task_type = self.request.query_params.get('task_type')
 
         user_farmer = get_farmer_profile(self.request.user)
         # Base queryset: user's tasks + tasks on farms/splits user has access to
@@ -2832,10 +3596,15 @@ class FarmTaskViewSet(viewsets.ModelViewSet):
             )
         else:
             qs = FarmTask.objects.filter(farmer=user_farmer)
+        qs = _manager_task_queryset(qs, self.request.user)
         if farm_id:
             qs = qs.filter(farm_id=farm_id)
         if crop_split_id:
             qs = qs.filter(associated_split_id=crop_split_id)
+        if task_type == 'farm_crop':
+            qs = qs.filter(Q(farm__isnull=False) | Q(associated_split__isnull=False))
+        elif task_type == 'other':
+            qs = qs.filter(farm__isnull=True, associated_split__isnull=True)
         if status:
             qs = qs.filter(status__iexact=status)
         if status_in:
@@ -2870,17 +3639,125 @@ class FarmTaskViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(span_start__lte=date_to)
         return qs.order_by('-task_date', 'start_time', 'id')
 
-    def perform_create(self, serializer):
-        crop_split_id = self.request.data.get('crop_split_id')
-        if crop_split_id:
-            split = CropSplit.objects.filter(
-                id=crop_split_id,
-                farm__farmer=get_farmer_profile(self.request.user),
+    def _validate_task_inactive(self, farms=(), splits=(), farm_ids=(), split_ids=()):
+        from apps.farmer.models import Farm
+
+        profile = get_farmer_profile(self.request.user)
+        farms = list(farms or [])
+        splits = list(splits or [])
+        farm_ids = list(farm_ids or [])
+        split_ids = list(split_ids or [])
+
+        for farm_id in farm_ids:
+            if farm_id is None or str(farm_id).strip() == '':
+                continue
+            if not str(farm_id).strip().isdigit():
+                continue
+            farm = Farm.objects.filter(
+                id=int(farm_id),
+                farmer=profile,
             ).first()
-            if split and split.stage.lower() == 'inactive':
-                raise serializers.ValidationError(
-                    {'crop_split_id': 'Inactive crops are view-only and cannot receive tasks.'}
-                )
+            if farm:
+                farms.append(farm)
+
+        for split_id in split_ids:
+            if split_id is None or str(split_id).strip() == '':
+                continue
+            if not str(split_id).strip().isdigit():
+                continue
+            split = CropSplit.objects.filter(
+                id=int(split_id),
+                farm__farmer=profile,
+            ).select_related('farm', 'crop').first()
+            if split is None:
+                raise serializers.ValidationError({
+                    'crop_split_id': 'Selected crop split was not found.'
+                })
+            splits.append(split)
+
+        for split in splits:
+            if split is None:
+                continue
+            farms.append(split.farm)
+            error = _inactive_crop_error(split)
+            if error:
+                raise serializers.ValidationError({'detail': error})
+
+        for farm in farms:
+            error = _inactive_farm_error(farm)
+            if error:
+                raise serializers.ValidationError({'detail': error['error']})
+
+    def _default_assigned_farm_managers(self, payload, farmer):
+        manager = _manager_for_request(self.request.user)
+        if ACTIVE_PROFILE_TYPE.get() == 'manager' and manager is None:
+            raise serializers.ValidationError({
+                'detail': 'No active manager profile was found.'
+            })
+        if manager is not None:
+            assigned_ids = [manager.id]
+            assigned_id_keys = {str(manager.id)}
+            existing_ids = payload.get('assigned_workers') or []
+            if not isinstance(existing_ids, (list, tuple)):
+                existing_ids = [existing_ids]
+            selected_ids = [payload.get('assigned_worker')] + list(existing_ids)
+            for worker_id in selected_ids:
+                if worker_id is None or not str(worker_id).strip():
+                    continue
+                worker_id_key = str(worker_id)
+                if worker_id_key not in assigned_id_keys:
+                    assigned_ids.append(worker_id)
+                    assigned_id_keys.add(worker_id_key)
+            payload['assigned_worker'] = manager.id
+            payload['assigned_workers'] = assigned_ids
+            return
+
+        if payload.get('assigned_worker') or payload.get('assigned_workers'):
+            return
+
+        from apps.farmer.models import Farm
+
+        farm_id = payload.get('farm') or payload.get('farm_id')
+        try:
+            farm_id = int(farm_id)
+        except (TypeError, ValueError):
+            return
+
+        farm = Farm.objects.filter(id=farm_id, farmer=farmer).first()
+        if farm is None:
+            return
+
+        manager_ids = list(
+            farm.managers.filter(
+                is_role_manager=True,
+                status='0',
+            ).order_by('id').values_list('id', flat=True)
+        )
+        if (
+            not manager_ids
+            and farm.created_by_staff_id
+            and farm.created_by_staff.is_role_manager
+            and farm.created_by_staff.status == '0'
+        ):
+            manager_ids = [farm.created_by_staff_id]
+
+        if manager_ids:
+            payload['assigned_workers'] = manager_ids
+            payload['assigned_worker'] = manager_ids[0]
+
+    def perform_create(self, serializer):
+        self._validate_task_inactive(
+            farms=[serializer.validated_data.get('farm')],
+            splits=[serializer.validated_data.get('associated_split')],
+            farm_ids=[
+                self.request.data.get('farm_id'),
+                self.request.data.get('farm'),
+            ],
+            split_ids=[
+                self.request.data.get('associated_split'),
+                self.request.data.get('crop_split_id'),
+            ],
+        )
         task = serializer.save(farmer=get_farmer_profile(self.request.user))
         if task.assigned_worker and task.work_timeline in ['Half Day', 'Full Day']:
             from apps.farmer.models import StaffAttendance
@@ -2903,9 +3780,18 @@ class FarmTaskViewSet(viewsets.ModelViewSet):
         from datetime import date, time, timedelta
 
         payload = request.data.copy()
+        farmer = get_farmer_profile(request.user)
+        self._default_assigned_farm_managers(payload, farmer)
         recurrence_type = str(payload.pop('recurrence_type', 'Single Day')).strip()
         selected_dates = payload.pop('selected_dates', [])
         selected_weekdays = payload.pop('selected_weekdays', [])
+        self._validate_task_inactive(
+            farm_ids=[payload.get('farm'), payload.get('farm_id')],
+            split_ids=[
+                payload.get('associated_split'),
+                payload.get('crop_split_id'),
+            ],
+        )
 
         if isinstance(selected_dates, str):
             try:
@@ -3014,7 +3900,11 @@ class FarmTaskViewSet(viewsets.ModelViewSet):
                 })
                 serializer = self.get_serializer(data=task_payload)
                 serializer.is_valid(raise_exception=True)
-                task = serializer.save(farmer=get_farmer_profile(request.user))
+                self._validate_task_inactive(
+                    farms=[serializer.validated_data.get('farm')],
+                    splits=[serializer.validated_data.get('associated_split')],
+                )
+                task = serializer.save(farmer=farmer)
                 assigned_workers = task_payload.get('assigned_workers')
                 if assigned_workers:
                     task.assigned_workers.set(assigned_workers)
@@ -3071,6 +3961,17 @@ class FarmTaskViewSet(viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
+        task = serializer.instance
+        self._validate_task_inactive(
+            farms=[
+                task.farm,
+                serializer.validated_data.get('farm'),
+            ],
+            splits=[
+                task.associated_split,
+                serializer.validated_data.get('associated_split'),
+            ],
+        )
         previous_status = serializer.instance.status
         with transaction.atomic():
             task = serializer.save()
@@ -3091,6 +3992,14 @@ class FarmTaskViewSet(viewsets.ModelViewSet):
                 att_record.status = 'P'
                 att_record.save()
 
+    def destroy(self, request, *args, **kwargs):
+        task = self.get_object()
+        self._validate_task_inactive(
+            farms=[task.farm],
+            splits=[task.associated_split],
+        )
+        return super().destroy(request, *args, **kwargs)
+
 from apps.farmer.models import LedgerTransaction, FarmerInventory
 from apps.farmer.serializers import LedgerTransactionSerializer, FarmerInventorySerializer
 
@@ -3099,8 +4008,50 @@ type_param = openapi.Parameter('type', openapi.IN_QUERY, description="Filter by 
 farm_name_param = openapi.Parameter('farm_name', openapi.IN_QUERY, description="Filter by farm land name (icontains)", type=openapi.TYPE_STRING)
 date_filter_param = openapi.Parameter('date_filter', openapi.IN_QUERY, description="Preset close_date filter: this_month, last_month, this_year", type=openapi.TYPE_STRING)
 tx_search_param = openapi.Parameter('search', openapi.IN_QUERY, description="Search in description, category, tags, farm land name and vendor/buyer name (icontains)", type=openapi.TYPE_STRING)
+transaction_date_from_param = openapi.Parameter('date_from', openapi.IN_QUERY, description="Inclusive start date (YYYY-MM-DD)", type=openapi.TYPE_STRING)
+transaction_date_to_param = openapi.Parameter('date_to', openapi.IN_QUERY, description="Inclusive end date (YYYY-MM-DD)", type=openapi.TYPE_STRING)
+transaction_payment_method_param = openapi.Parameter('payment_method', openapi.IN_QUERY, description="Filter by payment method", type=openapi.TYPE_STRING)
+transaction_customer_param = openapi.Parameter('customer', openapi.IN_QUERY, description="Filter sales by customer/buyer name", type=openapi.TYPE_STRING)
+transaction_outstanding_param = openapi.Parameter('outstanding_only', openapi.IN_QUERY, description="Only transactions with a balance due", type=openapi.TYPE_BOOLEAN)
+transaction_inventory_query_param = openapi.Parameter('inventory_query', openapi.IN_QUERY, description="Search expense category or description for inventory-related items", type=openapi.TYPE_STRING)
 
-@method_decorator(name='list', decorator=swagger_auto_schema(manual_parameters=[farm_id_param, farm_name_param, category_param, tag_param, type_param, date_filter_param, tx_search_param], tags=['Mobile - 08. Ledger & Transactions']))
+
+def _apply_ledger_date_range(queryset, query_params):
+    from django.utils.dateparse import parse_date
+
+    start_value = query_params.get('date_from')
+    end_value = query_params.get('date_to')
+    start_date = parse_date(start_value) if start_value else None
+    end_date = parse_date(end_value) if end_value else None
+
+    if start_value and start_date is None:
+        raise ValidationError({'date_from': 'Use YYYY-MM-DD.'})
+    if end_value and end_date is None:
+        raise ValidationError({'date_to': 'Use YYYY-MM-DD.'})
+    if start_date and end_date and start_date > end_date:
+        raise ValidationError({'date_range': 'Start date must not be after end date.'})
+    if start_date:
+        queryset = queryset.filter(close_date__gte=start_date)
+    if end_date:
+        queryset = queryset.filter(close_date__lte=end_date)
+    return queryset
+
+
+def _apply_ledger_payment_method(queryset, payment_method):
+    from django.db.models import Q
+
+    if not payment_method:
+        return queryset
+    if payment_method.strip().lower() in {'not set', 'bank transfer'}:
+        return queryset.filter(
+            Q(payment_method__iexact=payment_method)
+            | Q(payment_method__isnull=True)
+            | Q(payment_method='')
+        )
+    return queryset.filter(payment_method__iexact=payment_method)
+
+
+@method_decorator(name='list', decorator=swagger_auto_schema(manual_parameters=[farm_id_param, farm_name_param, category_param, tag_param, type_param, date_filter_param, transaction_date_from_param, transaction_date_to_param, transaction_payment_method_param, transaction_customer_param, transaction_outstanding_param, tx_search_param], tags=['Mobile - 08. Ledger & Transactions']))
 @method_decorator(name='create', decorator=swagger_auto_schema(tags=['Mobile - 08. Ledger & Transactions']))
 @method_decorator(name='retrieve', decorator=swagger_auto_schema(tags=['Mobile - 08. Ledger & Transactions']))
 @method_decorator(name='update', decorator=swagger_auto_schema(tags=['Mobile - 08. Ledger & Transactions']))
@@ -3122,6 +4073,11 @@ class LedgerTransactionViewSet(viewsets.ModelViewSet):
         tag = self.request.query_params.get('tag')
         transaction_type = self.request.query_params.get('type')
         date_filter = self.request.query_params.get('date_filter')
+        customer = self.request.query_params.get('customer')
+        payment_method = self.request.query_params.get('payment_method')
+        outstanding_only = self.request.query_params.get('outstanding_only', '').lower() in {
+            '1', 'true', 'yes',
+        }
         view = self.request.query_params.get('view')
 
         if view == 'sales':
@@ -3147,6 +4103,18 @@ class LedgerTransactionViewSet(viewsets.ModelViewSet):
 
         if category:
             qs = qs.filter(category__iexact=category)
+        if customer:
+            qs = qs.filter(
+                Q(description__iexact=customer)
+                | Q(vendor__vendor_name__iexact=customer)
+                | Q(vendor__business_name__iexact=customer)
+            )
+        qs = _apply_ledger_payment_method(qs, payment_method)
+        if outstanding_only:
+            qs = qs.filter(
+                Q(balance_due__gt=0)
+                | Q(status__in=['Pending', 'Partial', 'Unpaid'])
+            )
         if farm_id:
             qs = qs.filter(farm_id=farm_id)
         if farm_name:
@@ -3179,6 +4147,7 @@ class LedgerTransactionViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(close_date__gte=start, close_date__lte=last_of_prev)
             elif date_filter == 'this_year':
                 qs = qs.filter(close_date__year=today.year)
+        qs = _apply_ledger_date_range(qs, self.request.query_params)
         return qs
 
     def perform_create(self, serializer):
@@ -3189,6 +4158,26 @@ class LedgerTransactionViewSet(viewsets.ModelViewSet):
         profile = get_farmer_profile(self.request.user)
         add_to_inventory = serializer.validated_data.get('add_to_inventory', False)
         crop_split_id = self.request.data.get('crop_split_id')
+        inactive_error = _inactive_transaction_error(
+            profile,
+            farms=[
+                serializer.validated_data.get('farm'),
+                serializer.validated_data.get('farm_id'),
+                self.request.data.get('farm_id'),
+            ],
+            split_ids=[
+                serializer.validated_data.get('crop_split_id'),
+                crop_split_id,
+            ],
+            related_text=[
+                serializer.validated_data.get('tags'),
+                serializer.validated_data.get('description'),
+                self.request.data.get('tags'),
+                self.request.data.get('description'),
+            ],
+        )
+        if inactive_error:
+            raise serializers.ValidationError({'detail': inactive_error})
         quantity = self.request.data.get('quantity', 1)
         unit = str(self.request.data.get('unit') or 'Units').strip() or 'Units'
         description = str(self.request.data.get('description') or '').strip()
@@ -3271,6 +4260,47 @@ class LedgerTransactionViewSet(viewsets.ModelViewSet):
                 qty_after=new_quantity,
             )
 
+    def perform_update(self, serializer):
+        transaction = serializer.instance
+        inactive_error = _inactive_transaction_error(
+            transaction.farmer,
+            farms=[
+                transaction.farm,
+                serializer.validated_data.get('farm'),
+                serializer.validated_data.get('farm_id'),
+                self.request.data.get('farm_id'),
+            ],
+            split_ids=[
+                serializer.validated_data.get('crop_split_id'),
+                self.request.data.get('crop_split_id'),
+            ],
+            related_text=[
+                transaction.tags,
+                transaction.description,
+                serializer.validated_data.get('tags'),
+                serializer.validated_data.get('description'),
+                self.request.data.get('tags'),
+                self.request.data.get('description'),
+            ],
+        )
+        if inactive_error:
+            raise serializers.ValidationError({'detail': inactive_error})
+        serializer.save()
+
+    def destroy(self, request, *args, **kwargs):
+        transaction = self.get_object()
+        inactive_error = _inactive_transaction_error(
+            transaction.farmer,
+            farms=[transaction.farm],
+            related_text=[transaction.tags, transaction.description],
+        )
+        if inactive_error:
+            return Response(
+                {'success': False, 'error': inactive_error},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
     @swagger_auto_schema(method='get', tags=['Mobile - 09. Sales Management'], operation_description="Get sales summary/stats for dashboard cards")
     @action(detail=False, methods=['get'])
     def summary(self, request):
@@ -3344,7 +4374,7 @@ class LedgerTransactionViewSet(viewsets.ModelViewSet):
             'farms': farms,
         })
 
-@method_decorator(name='list', decorator=swagger_auto_schema(manual_parameters=[farm_id_param, farm_name_param, category_param, date_filter_param, tx_search_param], tags=['Mobile - 07. Expenses Management']))
+@method_decorator(name='list', decorator=swagger_auto_schema(manual_parameters=[farm_id_param, farm_name_param, category_param, date_filter_param, transaction_date_from_param, transaction_date_to_param, transaction_payment_method_param, transaction_outstanding_param, transaction_inventory_query_param, tx_search_param], tags=['Mobile - 07. Expenses Management']))
 @method_decorator(name='create', decorator=swagger_auto_schema(tags=['Mobile - 07. Expenses Management']))
 @method_decorator(name='retrieve', decorator=swagger_auto_schema(tags=['Mobile - 07. Expenses Management']))
 @method_decorator(name='update', decorator=swagger_auto_schema(tags=['Mobile - 07. Expenses Management']))
@@ -3364,6 +4394,11 @@ class FarmExpenseViewSet(viewsets.ModelViewSet):
         search = self.request.query_params.get('search')
         date_filter = self.request.query_params.get('date_filter')
         crop_split_id = self.request.query_params.get('crop_split_id')
+        payment_method = self.request.query_params.get('payment_method')
+        inventory_query = self.request.query_params.get('inventory_query')
+        outstanding_only = self.request.query_params.get('outstanding_only', '').lower() in {
+            '1', 'true', 'yes',
+        }
         qs = LedgerTransaction.objects.filter(
             farmer=get_farmer_profile(self.request.user),
             status__in=["Cost", "Pending"],
@@ -3374,6 +4409,17 @@ class FarmExpenseViewSet(viewsets.ModelViewSet):
             qs = qs.filter(farm__land_name__icontains=farm_name)
         if category:
             qs = qs.filter(category__iexact=category)
+        qs = _apply_ledger_payment_method(qs, payment_method)
+        if inventory_query:
+            qs = qs.filter(
+                Q(category__icontains=inventory_query)
+                | Q(description__icontains=inventory_query)
+            )
+        if outstanding_only:
+            qs = qs.filter(
+                Q(balance_due__gt=0)
+                | Q(status__in=['Pending', 'Partial', 'Unpaid'])
+            )
         if search:
             qs = qs.filter(
                 Q(description__icontains=search)
@@ -3401,22 +4447,34 @@ class FarmExpenseViewSet(viewsets.ModelViewSet):
                 Q(tags__icontains=f"crop split id: {crop_split_id}") |
                 Q(description__icontains=f"CropSplit #{crop_split_id}")
             )
+        qs = _apply_ledger_date_range(qs, self.request.query_params)
         return qs
 
     def perform_create(self, serializer):
         crop_split_id = self.request.data.get('crop_split_id')
         extra_fields = {}
 
-        if crop_split_id:
-            from apps.farmer.models import CropSplit
-            split = CropSplit.objects.filter(
-                id=crop_split_id,
-                farm__farmer=get_farmer_profile(self.request.user),
-            ).first()
-            if split and split.stage.lower() == 'inactive':
-                raise serializers.ValidationError(
-                    {'crop_split_id': 'Inactive crops are view-only and cannot receive expenses.'}
-                )
+        profile = get_farmer_profile(self.request.user)
+        inactive_error = _inactive_transaction_error(
+            profile,
+            farms=[
+                serializer.validated_data.get('farm'),
+                serializer.validated_data.get('farm_id'),
+                self.request.data.get('farm_id'),
+            ],
+            split_ids=[
+                serializer.validated_data.get('crop_split_id'),
+                crop_split_id,
+            ],
+            related_text=[
+                serializer.validated_data.get('tags'),
+                serializer.validated_data.get('description'),
+                self.request.data.get('tags'),
+                self.request.data.get('description'),
+            ],
+        )
+        if inactive_error:
+            raise serializers.ValidationError({'detail': inactive_error})
 
         tags = serializer.validated_data.get('tags') or "Outflow"
         if crop_split_id:
@@ -3427,7 +4485,7 @@ class FarmExpenseViewSet(viewsets.ModelViewSet):
         if balance_amount is not None:
             extra_fields['balance_due'] = float(balance_amount)
 
-        transaction = serializer.save(farmer=get_farmer_profile(self.request.user), status="Cost", **extra_fields)
+        transaction = serializer.save(farmer=profile, status="Cost", **extra_fields)
 
         # ── Add expense item to inventory ───────────────────────────
         add_to_inventory = serializer.validated_data.get('add_to_inventory', False)
@@ -3548,6 +4606,84 @@ class FarmExpenseViewSet(viewsets.ModelViewSet):
                 amount_paid=0,
                 status='Unpaid'
             )
+
+    def perform_update(self, serializer):
+        expense = serializer.instance
+        inactive_error = _inactive_transaction_error(
+            expense.farmer,
+            farms=[
+                expense.farm,
+                serializer.validated_data.get('farm'),
+                serializer.validated_data.get('farm_id'),
+                self.request.data.get('farm_id'),
+            ],
+            split_ids=[
+                serializer.validated_data.get('crop_split_id'),
+                self.request.data.get('crop_split_id'),
+            ],
+            related_text=[
+                expense.tags,
+                expense.description,
+                serializer.validated_data.get('tags'),
+                serializer.validated_data.get('description'),
+                self.request.data.get('tags'),
+                self.request.data.get('description'),
+            ],
+        )
+        if inactive_error:
+            raise serializers.ValidationError({'detail': inactive_error})
+        from apps.farmer.expense_audit import (
+            expense_snapshot,
+            is_expense,
+            record_expense_edit,
+        )
+
+        with transaction.atomic():
+            before = expense_snapshot(expense) if is_expense(expense) else None
+            updated_transaction = serializer.save()
+            if before is not None:
+                record_expense_edit(
+                    updated_transaction,
+                    self.request.user,
+                    before,
+                )
+
+    @swagger_auto_schema(
+        method='get',
+        tags=['Mobile - 07. Expenses Management'],
+        operation_summary='Get expense edit history',
+    )
+    @action(detail=True, methods=['get'], url_path='edit-history')
+    def edit_history(self, request, pk=None):
+        from apps.farmer.expense_audit import is_expense
+
+        expense = self.get_object()
+        if not is_expense(expense):
+            return Response(
+                {'error': 'Expense not found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        logs = expense.expense_edit_logs.values(
+            'editor_name',
+            'edited_at',
+            'changes',
+        )
+        return Response({'logs': list(logs)})
+
+    def destroy(self, request, *args, **kwargs):
+        transaction = self.get_object()
+        inactive_error = _inactive_transaction_error(
+            transaction.farmer,
+            farms=[transaction.farm],
+            related_text=[transaction.tags, transaction.description],
+        )
+        if inactive_error:
+            return Response(
+                {'success': False, 'error': inactive_error},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
     @swagger_auto_schema(method='get', tags=['Mobile - 07. Expenses Management'], operation_description="Get expense summary/stats for dashboard cards")
     @action(detail=False, methods=['get'])
@@ -3927,10 +5063,12 @@ class QuickAddLocationAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import StorageLocation
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'error': 'Location name is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        location, _ = StorageLocation.objects.get_or_create(name=name, defaults={'is_active': True})
+        location = _quick_add_get_or_create(
+            StorageLocation, name, {'is_active': True}
+        )
         return Response({'success': True, 'id': location.id, 'name': location.name})
 
 
@@ -3949,10 +5087,12 @@ class QuickAddInventoryTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import ProductType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'error': 'Inventory Type name is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        inv_type, _ = ProductType.objects.get_or_create(name=name, defaults={'is_active': True})
+        inv_type = _quick_add_get_or_create(
+            ProductType, name, {'is_active': True}
+        )
         return Response({'success': True, 'id': inv_type.id, 'name': inv_type.name})
 
 
@@ -3974,12 +5114,16 @@ class QuickAddInventoryCategoryAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import InventoryCategory
-        name = request.data.get('name', '').strip()
-        layout_type = request.data.get('layout_type', 'Warehouse').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
+        layout_type = _normalize_quick_add_name(
+            request.data.get('layout_type') or 'Warehouse'
+        ) or 'Warehouse'
         if not name:
             return Response({'error': 'Category name is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        category, _ = InventoryCategory.objects.get_or_create(
-            name=name, defaults={'layout_type': layout_type, 'is_active': True}
+        category = _quick_add_get_or_create(
+            InventoryCategory,
+            name,
+            {'layout_type': layout_type, 'is_active': True},
         )
         return Response({'success': True, 'id': category.id, 'name': category.name, 'layout_type': category.layout_type})
 
@@ -4048,122 +5192,292 @@ class FarmerStaffViewSet(viewsets.ModelViewSet):
         status_param = self.request.query_params.get('status')
         search = self.request.query_params.get('search')
         qs = FarmerStaff.objects.filter(farmer=get_farmer_profile(self.request.user)).order_by('id')
+        qs = _manager_visible_staff_queryset(qs, self.request.user)
         if role:
             qs = qs.filter(role__iexact=role)
         if status_param:
             qs = qs.filter(status__iexact=status_param)
+        if self.request.query_params.get('managers_only'):
+            manager_q = Q(is_role_manager=True) | Q(role__iexact='Manager')
+            inactive_q = Q()
+            for status_value in (
+                '1', 'inactive', 'suspended', 'suspended locked', 'locked',
+            ):
+                inactive_q |= Q(status__iexact=status_value)
+            qs = qs.filter(manager_q).exclude(inactive_q)
         if search:
-            from django.db.models import Q
             qs = qs.filter(Q(name__icontains=search) | Q(mobile_number__icontains=search))
         return qs
 
     def perform_create(self, serializer):
-        """
-        Mirrors website add_staff_api business logic:
-        - Derive role from is_role_manager (Manager / Employee)
-        - Auto-create Django User (username = mobile, unusable password) for OTP login
-        - Link Profile mobile + role for new users; sync is_active from status
-        """
-        is_manager = serializer.validated_data.get('is_role_manager', False)
+        from apps.farmer.access import normalized_manager_permissions
+        from apps.superadmin.phone_utils import check_farm_staff_mobile, find_profile_by_phone
+
+        serializer.validated_data.pop('clear_reporting_manager', False)
         farmer = get_farmer_profile(self.request.user)
-        self._validate_manager_limit(farmer, is_manager)
+        if farmer is None:
+            raise ValidationError({'detail': 'A farmer account is required to add staff.'})
+
+        active_manager = _manager_for_request(self.request.user)
+        is_manager = bool(
+            serializer.validated_data.get('is_role_manager', False)
+            and active_manager is None
+        )
         role = "Manager" if is_manager else "Employee"
         status_val = str(serializer.validated_data.get('status', '0'))
         mobile = (serializer.validated_data.get('mobile_number') or '').strip()
+        is_taken, error = check_farm_staff_mobile(farmer, mobile)
+        if is_taken:
+            raise ValidationError({'mobile_number': error})
+        self._validate_staff_uploads(serializer)
+
+        from apps.superadmin.models import Subscription
+        subscription = Subscription.objects.filter(
+            farmer=farmer,
+            subscription_status='active',
+        ).select_related('package').order_by('-created_at').first()
+        if subscription is None or subscription.package is None:
+            raise ValidationError({
+                'detail': 'No active subscription found. Please subscribe to a package first.'
+            })
+        self._validate_manager_limit(farmer, is_manager)
+
+        selected_manager = serializer.validated_data.get('reporting_manager')
+        if active_manager:
+            selected_manager = active_manager
+        elif is_manager:
+            selected_manager = None
+        elif selected_manager is not None and (
+            selected_manager.farmer_id != farmer.id
+            or selected_manager.status != '0'
+            or not (selected_manager.is_role_manager or selected_manager.role.lower() == 'manager')
+        ):
+            raise ValidationError({
+                'reporting_manager': 'Select an active manager from this farm.'
+            })
+
+        permissions = serializer.validated_data.get('permissions') or []
+        if not is_manager:
+            permissions = []
+        else:
+            permissions = normalized_manager_permissions(
+                farmer,
+                permissions,
+                all_modules='ALL' in permissions,
+            )
+
+        salary = serializer.validated_data.get('salary')
+        salary_frequency = serializer.validated_data.get('salary_frequency')
+        salary_value = float(salary or 0)
+        if salary_frequency == 'Daily':
+            base_daily_rate = salary_value
+        elif salary_frequency == 'Weekly':
+            base_daily_rate = round(salary_value / 6.0, 2)
+        elif salary_frequency == 'Monthly':
+            base_daily_rate = round(salary_value / 30.0, 2)
+        else:
+            base_daily_rate = salary_value or 500.0
 
         user_obj = None
-        if mobile:
-            user_obj = User.objects.filter(username=mobile).first()
-            if not user_obj:
+        if is_manager and mobile:
+            identity = find_profile_by_phone(mobile)
+            user_obj = identity.user if identity else User.objects.filter(username=mobile).first()
+
+        with transaction.atomic():
+            if is_manager and mobile:
+                if user_obj is None:
+                    user_obj = User.objects.create_user(username=mobile)
+                    user_obj.set_unusable_password()
+                    user_obj.save()
+                    if hasattr(user_obj, 'profile'):
+                        user_obj.profile.mobile_number = mobile
+                        user_obj.profile.role = 'staff'
+                        user_obj.profile.save()
+                elif not user_obj.first_name:
+                    user_obj.first_name = serializer.validated_data.get('name', '')
+                    user_obj.save(update_fields=['first_name'])
+                user_obj.is_active = status_val != '1'
+                user_obj.save(update_fields=['is_active'])
+
+            serializer.save(
+                farmer=farmer,
+                role=role,
+                user=user_obj,
+                is_role_manager=is_manager,
+                reporting_manager=selected_manager,
+                permissions=permissions,
+                base_daily_rate=base_daily_rate,
+                date_of_joining=serializer.validated_data.get('date_of_joining') or timezone.localdate(),
+            )
+
+    def perform_update(self, serializer):
+        from apps.farmer.access import normalized_manager_permissions
+        from apps.superadmin.phone_utils import check_farm_staff_mobile, find_profile_by_phone
+
+        clear_reporting_manager = serializer.validated_data.pop(
+            'clear_reporting_manager',
+            False,
+        )
+        staff = serializer.instance
+        farmer = get_farmer_profile(self.request.user)
+        active_manager = _manager_for_request(self.request.user)
+        is_manager = bool(
+            serializer.validated_data.get('is_role_manager', staff.is_role_manager)
+        )
+        if active_manager:
+            is_manager = staff.id == active_manager.id
+        status_val = str(serializer.validated_data.get('status', staff.status))
+        if is_manager and status_val == '0':
+            self._validate_manager_limit(farmer, is_manager, exclude_id=staff.id)
+
+        mobile = (
+            serializer.validated_data.get('mobile_number', staff.mobile_number) or ''
+        ).strip()
+        is_taken, error = check_farm_staff_mobile(
+            farmer,
+            mobile,
+            exclude_staff_id=staff.id,
+        )
+        if is_taken:
+            raise ValidationError({'mobile_number': error})
+        self._validate_staff_uploads(serializer)
+
+        if active_manager:
+            selected_manager = None if is_manager else active_manager
+        elif is_manager:
+            selected_manager = None
+        elif clear_reporting_manager:
+            selected_manager = None
+        else:
+            selected_manager = serializer.validated_data.get(
+                'reporting_manager',
+                staff.reporting_manager,
+            )
+            if selected_manager is not None and (
+                selected_manager.id == staff.id
+                or selected_manager.farmer_id != farmer.id
+                or selected_manager.status != '0'
+                or not (selected_manager.is_role_manager or selected_manager.role.lower() == 'manager')
+            ):
+                raise ValidationError({
+                    'reporting_manager': 'Select an active manager from this farm.'
+                })
+
+        if staff.is_role_manager and not is_manager:
+            FarmerStaff.objects.filter(
+                farmer=farmer,
+                reporting_manager=staff,
+            ).update(reporting_manager=None)
+
+        permissions = serializer.validated_data.get('permissions', staff.permissions) or []
+        if not is_manager:
+            permissions = []
+        else:
+            permissions = normalized_manager_permissions(
+                farmer,
+                permissions,
+                all_modules='ALL' in permissions,
+            )
+
+        salary = serializer.validated_data.get('salary', staff.salary)
+        salary_frequency = serializer.validated_data.get(
+            'salary_frequency',
+            staff.salary_frequency,
+        )
+        salary_value = float(salary or 0)
+        if salary_frequency == 'Daily':
+            base_daily_rate = salary_value
+        elif salary_frequency == 'Weekly':
+            base_daily_rate = round(salary_value / 6.0, 2)
+        elif salary_frequency == 'Monthly':
+            base_daily_rate = round(salary_value / 30.0, 2)
+        else:
+            base_daily_rate = salary_value or float(staff.base_daily_rate or 500)
+
+        user_obj = staff.user
+        if is_manager:
+            identity = find_profile_by_phone(mobile)
+            matched_user = identity.user if identity else User.objects.filter(username=mobile).first()
+            if user_obj is None:
+                user_obj = matched_user
+            if user_obj is None:
                 user_obj = User.objects.create_user(username=mobile)
                 user_obj.set_unusable_password()
                 user_obj.save()
-
                 if hasattr(user_obj, 'profile'):
                     user_obj.profile.mobile_number = mobile
                     user_obj.profile.role = 'staff'
                     user_obj.profile.save()
-
-            user_obj.is_active = (status_val != "1")
+            elif mobile and mobile != user_obj.username:
+                if not User.objects.filter(username=mobile).exclude(id=user_obj.id).exists():
+                    user_obj.username = mobile
+            new_name = serializer.validated_data.get('name', staff.name)
+            if new_name and user_obj.first_name != new_name:
+                user_obj.first_name = new_name
+            user_obj.is_active = status_val != '1'
             user_obj.save()
 
         serializer.save(
-            farmer=farmer,
-            role=role,
-            user=user_obj,
+            role='Manager' if is_manager else 'Employee',
+            is_role_manager=is_manager,
+            reporting_manager=selected_manager,
+            permissions=permissions,
+            base_daily_rate=base_daily_rate,
+            **({'user': user_obj} if is_manager else {}),
         )
 
-    def perform_update(self, serializer):
-        """
-        Mirrors website update_staff_api business logic:
-        - Derive role from is_role_manager
-        - Keep User.username in sync with mobile for OTP login
-        - Sync is_active from status; lazily create/link User if missing
-        """
-        is_manager = serializer.validated_data.get('is_role_manager', False)
-        self._validate_manager_limit(
-            get_farmer_profile(self.request.user),
-            is_manager,
-            exclude_id=serializer.instance.id,
+    def _validate_staff_uploads(self, serializer):
+        from auth.helpers import (
+            ALLOWED_DOCUMENT_EXTENSIONS,
+            ALLOWED_IMAGE_EXTENSIONS,
+            validate_uploaded_file,
         )
-        role = "Manager" if is_manager else "Employee"
-        status_val = str(serializer.validated_data.get('status', serializer.instance.status))
-        mobile = (serializer.validated_data.get('mobile_number') or serializer.instance.mobile_number or '').strip()
 
-        staff = serializer.instance
-        user_to_save = None
-
-        if staff.user:
-            if mobile and mobile != staff.user.username:
-                if not User.objects.filter(username=mobile).exclude(id=staff.user.id).exists():
-                    staff.user.username = mobile
-            staff.user.is_active = (status_val != "1")
-            staff.user.save()
-            user_to_save = staff.user
-        elif mobile:
-            user_obj = User.objects.filter(username=mobile).first()
-            if not user_obj:
-                user_obj = User.objects.create_user(username=mobile)
-                user_obj.set_unusable_password()
-                user_obj.save()
-            user_obj.is_active = (status_val != "1")
-            user_obj.save()
-            user_to_save = user_obj
-
-        save_kwargs = {'role': role}
-        if user_to_save is not None:
-            save_kwargs['user'] = user_to_save
-        serializer.save(**save_kwargs)
+        for field, allowed_extensions in (
+            ('document_file', ALLOWED_DOCUMENT_EXTENSIONS),
+            ('profile_image', ALLOWED_IMAGE_EXTENSIONS),
+        ):
+            uploaded_file = serializer.validated_data.get(field)
+            valid, error = validate_uploaded_file(uploaded_file, allowed_extensions)
+            if not valid:
+                raise ValidationError({field: error})
 
     def _validate_manager_limit(self, farmer, is_manager, exclude_id=None):
         if not is_manager:
             return
 
+        from apps.superadmin.models import Subscription
+        import re
+
         subscription = Subscription.objects.filter(
             farmer=farmer,
             subscription_status='active',
-        ).order_by('-created_at').first()
+        ).select_related('package').order_by('-created_at').first()
         package = subscription.package if subscription else None
-        raw_limit = str(package.my_users or '').strip() if package else ''
-        if not raw_limit or raw_limit.lower() == 'unlimited':
+        if package is None:
+            raise ValidationError({
+                'is_role_manager': 'No active subscription found. Please subscribe to a package first.'
+            })
+        raw_limit = str(package.my_users or 'unlimited').strip()
+        if raw_limit.lower() == 'unlimited':
             return
-
-        try:
-            manager_limit = int(float(raw_limit))
-        except (TypeError, ValueError):
+        match = re.search(r'\d+', raw_limit)
+        if match is None:
             return
+        manager_limit = int(match.group())
 
         managers = FarmerStaff.objects.filter(
             farmer=farmer,
             is_role_manager=True,
+            status='0',
         )
         if exclude_id is not None:
             managers = managers.exclude(id=exclude_id)
         if managers.count() >= manager_limit:
             raise ValidationError({
                 'is_role_manager': (
-                    'Manager access limit reached. Upgrade your subscription '
-                    'to grant manager access to another user.'
+                    f'Manager limit reached. Your {package.name} package allows '
+                    f'a maximum of {manager_limit} User Manager(s). Please upgrade your subscription.'
                 )
             })
 
@@ -4180,39 +5494,134 @@ class StaffAttendanceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         staff_id = self.request.query_params.get('staff_id') or self.request.query_params.get('staff')
-        qs = StaffAttendance.objects.filter(staff__farmer=get_farmer_profile(self.request.user))
+        visible_staff = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(
+                farmer=get_farmer_profile(self.request.user)
+            ),
+            self.request.user,
+        )
+        qs = StaffAttendance.objects.filter(staff__in=visible_staff)
         if staff_id:
             qs = qs.filter(staff_id=staff_id)
         return qs
 
-    def create(self, request, *args, **kwargs):
-        staff_id = request.data.get('staff')
-        date = request.data.get('date')
-        status = request.data.get('status')
-        notes = request.data.get('notes', '')
+    @staticmethod
+    def _validate_attendance(staff, target_date, status_value):
+        from datetime import date
 
-        if not staff_id or not date or not status:
+        if status_value not in {'P', 'A', 'H', 'W', '-'}:
+            raise ValidationError({'status': 'Choose a valid attendance status.'})
+        if target_date > date.today():
+            raise ValidationError({
+                'date': 'Cannot mark attendance for future dates.'
+            })
+        if str(staff.status) == '1':
+            raise ValidationError({
+                'staff': 'Cannot mark attendance for suspended/locked staff.'
+            })
+        if staff.date_of_joining and target_date < staff.date_of_joining:
+            raise ValidationError({
+                'date': (
+                    'Cannot mark attendance before joining date '
+                    f'({staff.date_of_joining.strftime("%d-%m-%Y")}).'
+                )
+            })
+        if StaffAttendance.objects.filter(
+            staff=staff,
+            date=target_date,
+            is_paid=True,
+        ).exists():
+            raise ValidationError({
+                'status': 'Attendance is locked after payroll payment.'
+            })
+
+    def create(self, request, *args, **kwargs):
+        from datetime import date as date_cls
+        from django.db import transaction
+        from rest_framework.exceptions import PermissionDenied
+
+        staff_id = request.data.get('staff')
+        date_value = request.data.get('date')
+        status_value = request.data.get('status')
+
+        if not staff_id or not date_value or not status_value:
             return Response({'error': 'staff, date, and status are required fields.'}, status=400)
+
+        farmer = get_farmer_profile(request.user)
+        if farmer is None:
+            raise PermissionDenied('Farmer profile is required.')
+
+        try:
+            target_date = date_cls.fromisoformat(str(date_value))
+        except ValueError:
+            raise ValidationError({'date': 'Use YYYY-MM-DD.'})
 
         from apps.farmer.models import FarmerStaff
         try:
-            staff = FarmerStaff.objects.get(id=staff_id, farmer=get_farmer_profile(request.user))
-        except FarmerStaff.DoesNotExist:
-            return Response({'error': 'Invalid staff ID or permission denied.'}, status=400)
+            with transaction.atomic():
+                staff = _manager_visible_staff_queryset(
+                    FarmerStaff.objects.filter(farmer=farmer),
+                    request.user,
+                ).select_for_update().get(id=staff_id)
+                self._validate_attendance(staff, target_date, status_value)
+                if status_value == '-':
+                    StaffAttendance.objects.filter(
+                        staff=staff,
+                        date=target_date,
+                    ).delete()
+                    return Response({'success': True}, status=200)
 
-        attendance, created = StaffAttendance.objects.update_or_create(
-            staff=staff,
-            date=date,
-            defaults={'status': status}
-        )
+                attendance, created = StaffAttendance.objects.update_or_create(
+                    staff=staff,
+                    date=target_date,
+                    defaults={'status': status_value},
+                )
+        except FarmerStaff.DoesNotExist:
+            return Response(
+                {'error': 'Invalid staff ID or permission denied.'},
+                status=400,
+            )
 
         serializer = self.get_serializer(attendance)
         return Response(serializer.data, status=201 if created else 200)
 
+    def perform_update(self, serializer):
+        from django.db import transaction
+
+        instance = serializer.instance
+        status_value = serializer.validated_data.get('status', instance.status)
+        with transaction.atomic():
+            attendance = StaffAttendance.objects.select_for_update().get(
+                pk=instance.pk,
+            )
+            self._validate_attendance(
+                attendance.staff,
+                attendance.date,
+                status_value,
+            )
+            serializer.save(
+                staff=attendance.staff,
+                date=attendance.date,
+                is_paid=attendance.is_paid,
+            )
+
+    def destroy(self, request, *args, **kwargs):
+        from django.db import transaction
+
+        with transaction.atomic():
+            instance = self.get_object()
+            self._validate_attendance(
+                instance.staff,
+                instance.date,
+                '-',
+            )
+            self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @swagger_auto_schema(
         method='get',
         operation_summary='Get Monthly Attendance Grid',
-        operation_description='Returns a grid of all employees and their daily attendance status (P, A, H, -) for the requested month. Equivalent to the web Labor Force Daily Sign-In table.',
+        operation_description='Returns a grid of all employees and their daily attendance status (P, A, H, W, -) for the requested month. Equivalent to the web Labor Force Daily Sign-In table.',
         tags=['Mobile - 09. Employee Management'],
         manual_parameters=[
             openapi.Parameter('month', openapi.IN_QUERY, description="Filter by Month (1-12)", type=openapi.TYPE_INTEGER),
@@ -4249,7 +5658,12 @@ class StaffAttendanceViewSet(viewsets.ModelViewSet):
                 "is_future": d > today
             })
 
-        staff_members = FarmerStaff.objects.filter(farmer=get_farmer_profile(request.user))
+        staff_members = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(
+                farmer=get_farmer_profile(request.user),
+            ),
+            request.user,
+        ).select_related('designation')
         attend_employees = []
 
         for staff in staff_members:
@@ -4260,20 +5674,32 @@ class StaffAttendanceViewSet(viewsets.ModelViewSet):
                 date__gte=target_date,
                 date__lte=target_date + timedelta(days=last_day-1)
             )
-            att_dict = {a.date.strftime("%Y-%m-%d"): a.status for a in monthly_att}
+            att_dict = {
+                attendance.date.strftime("%Y-%m-%d"): attendance
+                for attendance in monthly_att
+            }
 
             for d in days:
-                status = att_dict.get(d['key'], "-")
+                attendance = att_dict.get(d['key'])
                 attendances.append({
-                    "status": status,
+                    "id": attendance.id if attendance else 0,
+                    "status": attendance.status if attendance else "-",
                     "date": d['key'],
-                    "is_future": d['is_future']
+                    "is_future": d['is_future'],
+                    "is_paid": attendance.is_paid if attendance else False,
                 })
 
             attend_employees.append({
                 "id": staff.id,
                 "name": staff.name,
                 "role": staff.role,
+                "designation": str(staff.designation) if staff.designation else "",
+                "date_of_joining": (
+                    staff.date_of_joining.isoformat()
+                    if staff.date_of_joining
+                    else None
+                ),
+                "is_suspended": str(staff.status) == "1",
                 "attendance": attendances
             })
 
@@ -4295,12 +5721,14 @@ class StaffAttendanceViewSet(viewsets.ModelViewSet):
             required=['date', 'status'],
             properties={
                 'date': openapi.Schema(type=openapi.TYPE_STRING, description='Date YYYY-MM-DD'),
-                'status': openapi.Schema(type=openapi.TYPE_STRING, description='P, A, H, or -'),
+                'status': openapi.Schema(type=openapi.TYPE_STRING, description='P, A, H, W, or -'),
             },
         ))
     @action(detail=False, methods=['post'])
     def bulk_update(self, request):
         from datetime import date as date_cls
+        from django.db import transaction
+        from rest_framework.exceptions import PermissionDenied
         from apps.farmer.models import FarmerStaff
 
         date_str = request.data.get('date')
@@ -4310,23 +5738,63 @@ class StaffAttendanceViewSet(viewsets.ModelViewSet):
             return Response({'error': 'date is required'}, status=400)
 
         try:
-            target_date = date_cls.fromisoformat(date_str)
-        except ValueError:
+            target_date = date_cls.fromisoformat(str(date_str))
+        except (TypeError, ValueError):
             return Response({'error': 'Invalid date format'}, status=400)
 
-        staff_members = FarmerStaff.objects.filter(farmer=get_farmer_profile(request.user), status='0')
-        count = 0
-        for staff in staff_members:
-            if status_val == '-':
-                StaffAttendance.objects.filter(staff=staff, date=target_date).delete()
-            else:
-                StaffAttendance.objects.update_or_create(
-                    staff=staff, date=target_date,
-                    defaults={'status': status_val}
-                )
-            count += 1
+        if status_val not in {'P', 'A', 'H', 'W', '-'}:
+            return Response({'error': 'Choose a valid attendance status.'}, status=400)
+        if target_date > date_cls.today():
+            return Response(
+                {'error': 'Cannot mark attendance for future dates.'},
+                status=400,
+            )
 
-        return Response({'success': True, 'count': count})
+        farmer = get_farmer_profile(request.user)
+        if farmer is None:
+            raise PermissionDenied('Farmer profile is required.')
+
+        count = 0
+        skipped_joining = 0
+        skipped_paid = 0
+        with transaction.atomic():
+            staff_members = _manager_visible_staff_queryset(
+                FarmerStaff.objects.select_for_update().filter(
+                    farmer=farmer,
+                    status='0',
+                ),
+                request.user,
+            )
+            for staff in staff_members:
+                if StaffAttendance.objects.filter(
+                    staff=staff,
+                    date=target_date,
+                    is_paid=True,
+                ).exists():
+                    skipped_paid += 1
+                    continue
+                if staff.date_of_joining and target_date < staff.date_of_joining:
+                    skipped_joining += 1
+                    continue
+                if status_val == '-':
+                    StaffAttendance.objects.filter(
+                        staff=staff,
+                        date=target_date,
+                    ).delete()
+                else:
+                    StaffAttendance.objects.update_or_create(
+                        staff=staff,
+                        date=target_date,
+                        defaults={'status': status_val},
+                    )
+                count += 1
+
+        return Response({
+            'success': True,
+            'count': count,
+            'skipped_joining': skipped_joining,
+            'skipped_paid': skipped_paid,
+        })
 
 @method_decorator(name='list', decorator=swagger_auto_schema(tags=['Mobile - 09. Employee Management'], manual_parameters=[staff_id_param]))
 @method_decorator(name='create', decorator=swagger_auto_schema(tags=['Mobile - 09. Employee Management']))
@@ -4341,10 +5809,204 @@ class StaffAdvanceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         staff_id = self.request.query_params.get('staff_id') or self.request.query_params.get('staff')
-        qs = StaffAdvance.objects.filter(staff__farmer=get_farmer_profile(self.request.user)).order_by('-date')
+        farmer = get_farmer_profile(self.request.user)
+        visible_staff = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(farmer=farmer),
+            self.request.user,
+        )
+        qs = StaffAdvance.objects.filter(
+            staff__in=visible_staff
+        ).order_by('-date', '-id')
         if staff_id:
             qs = qs.filter(staff_id=staff_id)
         return qs
+
+    def perform_create(self, serializer):
+        from decimal import Decimal
+        from django.db import transaction
+        from django.utils import timezone
+        from django.utils.dateparse import parse_date
+        from rest_framework.exceptions import PermissionDenied
+
+        farmer = get_farmer_profile(self.request.user)
+        if farmer is None:
+            raise PermissionDenied('Farmer profile is required.')
+
+        staff = serializer.validated_data.get('staff')
+        visible_staff = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(farmer=farmer),
+            self.request.user,
+        )
+        if (
+            staff is None
+            or staff.farmer_id != farmer.id
+            or not visible_staff.filter(id=staff.id).exists()
+        ):
+            raise ValidationError({'staff': 'Select a valid employee.'})
+        if str(staff.status) == '1':
+            raise ValidationError({
+                'staff': 'Cannot issue advance to suspended/locked staff.'
+            })
+
+        document_file = serializer.validated_data.get('document_file')
+        if document_file and document_file.size > MAX_UPLOAD_SIZE:
+            raise ValidationError({
+                'document_file': 'Attachment file size must be under 10MB.'
+            })
+
+        amount = serializer.validated_data.get('amount')
+        if amount is None or amount <= 0:
+            raise ValidationError({
+                'amount': 'Please enter an advance amount greater than 0.'
+            })
+        if amount > Decimal('99999'):
+            raise ValidationError({
+                'amount': 'Maximum advance amount allowed is ₹99,999.'
+            })
+
+        payment_method = serializer.validated_data.get('payment_method')
+        payment_method = {
+            'Cash': 'Hard Cash Handout',
+            'Bank Transfer': 'Bank Transfer Wire',
+            'UPI': 'Instant UPI',
+            'Instant UPI / PhonePe': 'Instant UPI',
+            'Cheque': 'Certified Paper Cheque',
+        }.get(payment_method, payment_method)
+        if payment_method not in {
+            'Bank Transfer Wire',
+            'Hard Cash Handout',
+            'Instant UPI',
+            'Certified Paper Cheque',
+        }:
+            raise ValidationError({'payment_method': 'Choose a valid payment type.'})
+
+        date_value = self.request.data.get('date')
+        payment_date = (
+            parse_date(str(date_value)) if date_value else timezone.localdate()
+        )
+        if payment_date is None:
+            raise ValidationError({'date': 'Use YYYY-MM-DD.'})
+
+        with transaction.atomic():
+            advance = serializer.save(
+                staff=staff,
+                amount=amount,
+                payment_method=payment_method,
+                is_paid=False,
+            )
+            advance.date = payment_date
+            advance.save(update_fields=['date'])
+
+    def perform_update(self, serializer):
+        from decimal import Decimal
+        from django.db import transaction
+        from django.utils.dateparse import parse_date
+        from apps.farmer.advance_payments import summarize_staff_advances
+
+        advance = serializer.instance
+
+        amount = serializer.validated_data.get('amount', advance.amount)
+        if amount <= 0:
+            raise ValidationError({
+                'amount': 'Advance amount must be greater than 0.'
+            })
+        if amount > Decimal('99999'):
+            raise ValidationError({
+                'amount': 'Maximum advance amount allowed is ₹99,999.'
+            })
+
+        payment_method = serializer.validated_data.get(
+            'payment_method',
+            advance.payment_method,
+        )
+        payment_method = {
+            'Cash': 'Hard Cash Handout',
+            'Bank Transfer': 'Bank Transfer Wire',
+            'UPI': 'Instant UPI',
+            'Instant UPI / PhonePe': 'Instant UPI',
+            'Cheque': 'Certified Paper Cheque',
+        }.get(payment_method, payment_method)
+        if payment_method not in {
+            'Bank Transfer Wire',
+            'Hard Cash Handout',
+            'Instant UPI',
+            'Certified Paper Cheque',
+        }:
+            raise ValidationError({
+                'payment_method': 'Choose a valid payment type.'
+            })
+
+        date_value = self.request.data.get('date')
+        payment_date = None
+        if date_value:
+            payment_date = parse_date(str(date_value))
+            if payment_date is None:
+                raise ValidationError({'date': 'Use YYYY-MM-DD.'})
+
+        document_file = serializer.validated_data.get('document_file')
+        if document_file and document_file.size > MAX_UPLOAD_SIZE:
+            raise ValidationError({
+                'document_file': 'Attachment file size must be under 10MB.'
+            })
+
+        with transaction.atomic():
+            FarmerStaff.objects.select_for_update().get(pk=advance.staff_id)
+            locked_advance = StaffAdvance.objects.select_for_update().get(
+                pk=advance.pk
+            )
+            paid_amount = summarize_staff_advances(
+                locked_advance.staff_id
+            )[locked_advance.pk]['total_paid_amount']
+            if amount < paid_amount:
+                raise ValidationError({
+                    'amount': 'Advance amount cannot be less than the amount already recovered.'
+                })
+            if paid_amount >= locked_advance.amount:
+                raise ValidationError({
+                    'detail': 'Cannot edit an advance that has already been settled via payout.'
+                })
+            if (
+                paid_amount > 0
+                and payment_date is not None
+                and payment_date != locked_advance.date
+            ):
+                raise ValidationError({
+                    'date': 'Advance date cannot be changed after payroll recovery has started.'
+                })
+            save_kwargs = {
+                'staff': locked_advance.staff,
+                'is_paid': paid_amount >= amount,
+                'amount': amount,
+                'payment_method': payment_method,
+            }
+            if payment_date is not None:
+                save_kwargs['date'] = payment_date
+            if (
+                str(self.request.data.get('clear_document', '')).lower() == 'true'
+                and document_file is None
+            ):
+                save_kwargs['document_file'] = None
+
+            serializer.save(**save_kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        from django.db import transaction
+        from apps.farmer.advance_payments import summarize_staff_advances
+
+        with transaction.atomic():
+            advance = self.get_object()
+            FarmerStaff.objects.select_for_update().get(pk=advance.staff_id)
+            advance = StaffAdvance.objects.select_for_update().get(pk=advance.pk)
+            paid_amount = summarize_staff_advances(
+                advance.staff_id
+            )[advance.pk]['total_paid_amount']
+            if paid_amount > 0:
+                return Response(
+                    {'error': 'Cannot delete an advance with payment history.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            advance.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 @method_decorator(name='list', decorator=swagger_auto_schema(tags=['Mobile - 09. Employee Management'], manual_parameters=[staff_id_param]))
 @method_decorator(name='create', decorator=swagger_auto_schema(tags=['Mobile - 09. Employee Management']))
@@ -4359,25 +6021,256 @@ class StaffPayrollViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         staff_id = self.request.query_params.get('staff_id') or self.request.query_params.get('staff')
-        qs = StaffPayroll.objects.filter(staff__farmer=get_farmer_profile(self.request.user)).order_by('-paid_on')
+        farmer = get_farmer_profile(self.request.user)
+        visible_staff = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(farmer=farmer),
+            self.request.user,
+        )
+        qs = StaffPayroll.objects.filter(
+            staff__in=visible_staff
+        ).order_by('-paid_on')
         if staff_id:
             qs = qs.filter(staff_id=staff_id)
+        from django.utils.dateparse import parse_date
+
+        start_value = self.request.query_params.get('start')
+        end_value = self.request.query_params.get('end')
+        employee_id = self.request.query_params.get('employee')
+        if employee_id:
+            qs = qs.filter(staff_id=employee_id)
+        if start_value:
+            start = parse_date(start_value)
+            if start is None:
+                raise ValidationError({'start': 'Use YYYY-MM-DD.'})
+            qs = qs.filter(paid_on__gte=start)
+        if end_value:
+            end = parse_date(end_value)
+            if end is None:
+                raise ValidationError({'end': 'Use YYYY-MM-DD.'})
+            qs = qs.filter(paid_on__lte=end)
+        if start_value and end_value and start > end:
+            raise ValidationError({'end': 'End date must be on or after start date.'})
         return qs
+
+    def perform_create(self, serializer):
+        farmer = get_farmer_profile(self.request.user)
+        staff = serializer.validated_data.get('staff')
+        visible_staff = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(farmer=farmer),
+            self.request.user,
+        )
+        if (
+            farmer is None
+            or staff is None
+            or staff.farmer_id != farmer.id
+            or not visible_staff.filter(id=staff.id).exists()
+        ):
+            raise ValidationError({'staff': 'Select a valid employee.'})
+        serializer.save(staff=staff)
+
+    def perform_update(self, serializer):
+        farmer = get_farmer_profile(self.request.user)
+        staff = serializer.validated_data.get(
+            'staff',
+            serializer.instance.staff,
+        )
+        visible_staff = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(farmer=farmer),
+            self.request.user,
+        )
+        if (
+            farmer is None
+            or staff.farmer_id != farmer.id
+            or not visible_staff.filter(id=staff.id).exists()
+        ):
+            raise ValidationError({'staff': 'Select a valid employee.'})
+        from decimal import Decimal
+
+        updated_deduction = serializer.validated_data.get(
+            'advance_deduction',
+            serializer.instance.advance_deduction,
+        )
+        if serializer.instance.advance_deduction > 0 or Decimal(
+            str(updated_deduction or 0)
+        ) > 0:
+            raise ValidationError({
+                'detail': 'Payroll entries with advance recovery cannot be edited.'
+            })
+        serializer.save(staff=staff)
+
+    def destroy(self, request, *args, **kwargs):
+        payroll = self.get_object()
+        if payroll.advance_deduction > 0:
+            return Response(
+                {'error': 'Payroll entries with advance recovery cannot be deleted.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+    @staticmethod
+    def _parse_period(data):
+        from datetime import date
+
+        start_value = data.get('from_date')
+        end_value = data.get('to_date')
+        if bool(start_value) != bool(end_value):
+            raise ValueError('Both payroll period dates are required.')
+        if start_value:
+            try:
+                start = date.fromisoformat(str(start_value))
+                end = date.fromisoformat(str(end_value))
+            except ValueError as exc:
+                raise ValueError('Use YYYY-MM-DD for payroll period dates.') from exc
+        else:
+            end = date.today()
+            start = end - timedelta(days=30)
+        if start > end:
+            raise ValueError('Payroll period end date must be on or after start date.')
+        return start, end
+
+    @staticmethod
+    def _parse_incentive(value):
+        from decimal import Decimal, InvalidOperation
+
+        if value is None or value == '':
+            return Decimal('0')
+        try:
+            incentive = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError('Incentive must be a valid amount.')
+        if not incentive.is_finite():
+            raise ValueError('Incentive must be a finite amount.')
+        return min(Decimal('99999'), max(Decimal('0'), incentive))
+
+    @staticmethod
+    def _create_payroll_for_period(
+        staff,
+        *,
+        farmer,
+        period_start,
+        period_end,
+        payment_date,
+        incentive,
+        method,
+        advance_deduction=None,
+    ):
+        from decimal import Decimal
+        from django.db import transaction
+        from apps.farmer.advance_payments import (
+            outstanding_advance_total,
+            summarize_staff_advances,
+            validate_recovery_amount,
+        )
+        from apps.farmer.models import (
+            FarmerStaff,
+            StaffAdvance,
+            StaffAttendance,
+            StaffPayroll,
+        )
+
+        with transaction.atomic():
+            staff = FarmerStaff.objects.select_for_update().get(
+                pk=staff.pk,
+                farmer=farmer,
+            )
+            if str(staff.status) == '1':
+                raise ValueError('Cannot execute paycheck for suspended/locked staff.')
+
+            attendance = StaffAttendance.objects.select_for_update().filter(
+                staff=staff,
+                is_paid=False,
+                date__range=(period_start, period_end),
+            )
+            attendance_records = list(attendance.values_list('pk', 'status'))
+            present = sum(
+                1 if attendance_status == 'P' else 0.5
+                for _, attendance_status in attendance_records
+                if attendance_status in ('P', 'H')
+            )
+            if present <= 0:
+                raise ValueError(
+                    'No attendance available for payment in the selected period.'
+                )
+
+            advances = list(
+                StaffAdvance.objects.select_for_update()
+                .filter(staff=staff)
+                .order_by('date', 'id')
+            )
+            summaries = summarize_staff_advances(staff.pk, advances)
+            available_advance = outstanding_advance_total(
+                advances,
+                summaries,
+                payment_date=payment_date,
+            )
+            total_advance = validate_recovery_amount(
+                advance_deduction,
+                available_advance,
+            )
+            gross = (
+                Decimal(str(staff.base_daily_rate or 0)) * Decimal(str(present))
+            ).quantize(Decimal('0.01'))
+            net_pay = max(
+                Decimal('0.00'),
+                (gross - total_advance + incentive).quantize(Decimal('0.01')),
+            )
+
+            payroll = StaffPayroll.objects.create(
+                staff=staff,
+                month=payment_date.strftime('%B %Y').upper(),
+                paid_on=payment_date,
+                period_start=period_start,
+                period_end=period_end,
+                base_rate=staff.base_daily_rate,
+                present_days=present,
+                absent_days=0,
+                advance_deduction=total_advance,
+                incentives=incentive,
+                net_pay=net_pay,
+                payment_method=method,
+            )
+            attendance.update(is_paid=True)
+            summaries = summarize_staff_advances(staff.pk, advances)
+            for advance in advances:
+                advance.is_paid = (
+                    summaries[advance.pk]['remaining_balance'] <= 0
+                )
+                advance.save(update_fields=['is_paid'])
+            return payroll
 
     @action(detail=False, methods=['get'])
     def run_sheet(self, request):
         from datetime import date
+        from apps.farmer.advance_payments import (
+            outstanding_advance_total,
+            summarize_staff_advances,
+        )
         from apps.farmer.models import FarmerStaff, StaffAttendance, StaffAdvance
 
         farmer = get_farmer_profile(request.user)
-        staff_members = FarmerStaff.objects.filter(farmer=farmer).order_by('name')
-        current_month_str = date.today().strftime("%B %Y").upper()
+        if farmer is None:
+            return Response(
+                {'error': 'Farmer profile is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            period_start, period_end = self._parse_period(request.query_params)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        staff_members = _manager_visible_staff_queryset(
+            FarmerStaff.objects.filter(farmer=farmer),
+            request.user,
+        ).order_by('name')
 
         sheet = []
         for staff in staff_members:
             is_suspended = (str(staff.status) == "1")
-            last_payroll = StaffPayroll.objects.filter(staff=staff).order_by('-paid_on').first()
-            curr_month_att = StaffAttendance.objects.filter(staff=staff, is_paid=False)
+            curr_month_att = StaffAttendance.objects.filter(
+                staff=staff,
+                is_paid=False,
+                date__range=(period_start, period_end),
+            )
 
             present_days = curr_month_att.filter(status='P').count()
             half_days = curr_month_att.filter(status='H').count()
@@ -4386,14 +6279,24 @@ class StaffPayrollViewSet(viewsets.ModelViewSet):
             total_worked = present_days + (half_days * 0.5)
             absent_days = absent_days_count + (half_days * 0.5)
 
-            gross = float(staff.base_daily_rate) * total_worked
+            gross = round(float(staff.base_daily_rate or 0) * total_worked, 2)
 
-            advances = StaffAdvance.objects.filter(staff=staff, is_paid=False)
-            total_advance = sum(a.amount for a in advances)
+            advances = list(
+                StaffAdvance.objects.filter(staff=staff).order_by('date', 'id')
+            )
+            summaries = summarize_staff_advances(staff.id, advances)
+            total_advance = float(
+                outstanding_advance_total(advances, summaries)
+            )
 
-            net_pay = gross - float(total_advance)
+            net_pay = max(0.0, round(gross - total_advance, 2))
 
-            already_paid = is_suspended or (total_worked == 0 and last_payroll and last_payroll.month == current_month_str)
+            already_paid = total_worked == 0 and StaffAttendance.objects.filter(
+                staff=staff,
+                is_paid=True,
+                status__in=('P', 'H'),
+                date__range=(period_start, period_end),
+            ).exists()
 
             sheet.append({
                 "id": staff.id,
@@ -4413,89 +6316,189 @@ class StaffPayrollViewSet(viewsets.ModelViewSet):
             })
 
         return Response({
-            "month": current_month_str,
+            "month": date.today().strftime("%B %Y").upper(),
+            "from_date": period_start.isoformat(),
+            "to_date": period_end.isoformat(),
             "sheet": sheet,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'])
+    def pending_payouts(self, request):
+        from decimal import Decimal
+        from apps.farmer.models import FarmerStaff, StaffAttendance
+
+        farmer = get_farmer_profile(request.user)
+        if farmer is None:
+            return Response(
+                {'error': 'Farmer profile is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        staff_id = request.query_params.get('staff_id')
+        if not staff_id:
+            return Response(
+                {'error': 'Staff ID is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            staff = _manager_visible_staff_queryset(
+                FarmerStaff.objects.filter(farmer=farmer),
+                request.user,
+            ).get(pk=staff_id)
+        except (FarmerStaff.DoesNotExist, TypeError, ValueError):
+            return Response(
+                {'error': 'Staff member not found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        attendance = StaffAttendance.objects.filter(
+            staff=staff,
+            is_paid=False,
+            status__in=('P', 'H'),
+        ).order_by('-date', '-id')
+        daily_rate = Decimal(str(staff.base_daily_rate or 0))
+        pending_records = []
+        total_pending = Decimal('0.00')
+
+        for record in attendance:
+            days_value = Decimal('1') if record.status == 'P' else Decimal('0.5')
+            earned = (daily_rate * days_value).quantize(Decimal('0.01'))
+            total_pending += earned
+            pending_records.append({
+                'id': record.pk,
+                'date': record.date.isoformat(),
+                'status': record.status,
+                'days_value': float(days_value),
+                'earned': float(earned),
+            })
+
+        return Response({
+            'success': True,
+            'pending_payout_amount': float(total_pending),
+            'pending_payout_count': len(pending_records),
+            'pending_payouts': pending_records,
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'])
     def execute_paycheck(self, request):
-        from decimal import Decimal
-        from apps.farmer.models import FarmerStaff, StaffAttendance, StaffAdvance
+        from datetime import date
+        from apps.farmer.models import FarmerStaff
 
+        farmer = get_farmer_profile(request.user)
+        if farmer is None:
+            return Response(
+                {'error': 'Farmer profile is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         staff_id = request.data.get('staff_id')
-        advance = request.data.get('advance', 0)
-        incentive = request.data.get('incentive', 0)
-        method = request.data.get('method', 'Bank Transfer Wire')
-        gross = request.data.get('gross', 0)
-        present = request.data.get('present', 0)
-        net_pay = request.data.get('net_pay', 0)
-
+        method = str(request.data.get('method') or '').strip()
         if not staff_id:
             return Response({'error': 'staff_id is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if not method:
+            return Response({'error': 'Choose a payment type.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            period_start, period_end = self._parse_period(request.data)
+            payment_date = date.fromisoformat(
+                str(request.data.get('payment_date') or date.today().isoformat())
+            )
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            staff = FarmerStaff.objects.get(id=staff_id, farmer=get_farmer_profile(request.user))
-        except FarmerStaff.DoesNotExist:
+            staff = _manager_visible_staff_queryset(
+                FarmerStaff.objects.filter(farmer=farmer),
+                request.user,
+            ).get(id=staff_id)
+        except (FarmerStaff.DoesNotExist, TypeError, ValueError):
             return Response({'error': 'Invalid staff ID'}, status=status.HTTP_400_BAD_REQUEST)
 
-        from datetime import date
-        current_month_str = date.today().strftime("%B %Y").upper()
-
-        payroll = StaffPayroll.objects.create(
-            staff=staff,
-            month=current_month_str,
-            base_rate=staff.base_daily_rate,
-            present_days=present,
-            absent_days=0,
-            advance_deduction=Decimal(str(advance)),
-            incentives=Decimal(str(incentive)),
-            net_pay=Decimal(str(net_pay)),
-            payment_method=method,
-        )
-
-        StaffAttendance.objects.filter(staff=staff, is_paid=False).update(is_paid=True)
-        StaffAdvance.objects.filter(staff=staff, is_paid=False).update(is_paid=True)
+        try:
+            payroll = self._create_payroll_for_period(
+                staff,
+                farmer=farmer,
+                period_start=period_start,
+                period_end=period_end,
+                payment_date=payment_date,
+                incentive=self._parse_incentive(request.data.get('incentive')),
+                method=method,
+                advance_deduction=request.data.get('advance'),
+            )
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response({'success': True, 'payroll_id': payroll.id}, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
     def bulk_execute_paycheck(self, request):
-        from decimal import Decimal
-        from apps.farmer.models import FarmerStaff, StaffAttendance, StaffAdvance
+        from datetime import date
+        from apps.farmer.models import FarmerStaff
 
         items = request.data.get('items', [])
-        method = request.data.get('method', 'Bank Transfer Wire')
-
-        if not items:
+        if not isinstance(items, list) or not items:
             return Response({'error': 'No items provided'}, status=status.HTTP_400_BAD_REQUEST)
+        method = str(request.data.get('method') or '').strip()
+        if not method:
+            return Response({'error': 'Choose a payment type.'}, status=status.HTTP_400_BAD_REQUEST)
+        farmer = get_farmer_profile(request.user)
+        if farmer is None:
+            return Response(
+                {'error': 'Farmer profile is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            period_start, period_end = self._parse_period(request.data)
+            payment_date = date.fromisoformat(
+                str(request.data.get('payment_date') or date.today().isoformat())
+            )
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        from datetime import date
-        current_month_str = date.today().strftime("%B %Y").upper()
         created = 0
         failed = []
+        errors = []
 
         for item in items:
+            if not isinstance(item, dict):
+                failed.append('Unknown employee')
+                errors.append('Each payroll item must be an object.')
+                continue
             staff_id = item.get('employee_id')
             try:
-                staff = FarmerStaff.objects.get(id=staff_id, farmer=request.user.profile)
-                payroll = StaffPayroll.objects.create(
-                    staff=staff,
-                    month=current_month_str,
-                    base_rate=staff.base_daily_rate,
-                    present_days=item.get('present', 0),
-                    absent_days=0,
-                    advance_deduction=Decimal(str(item.get('advance', 0))),
-                    incentives=Decimal(str(item.get('incentive', 0))),
-                    net_pay=Decimal(str(item.get('net_pay', 0))),
-                    payment_method=method,
-                )
-                StaffAttendance.objects.filter(staff=staff, is_paid=False).update(is_paid=True)
-                StaffAdvance.objects.filter(staff=staff, is_paid=False).update(is_paid=True)
-                created += 1
-            except Exception:
+                staff = _manager_visible_staff_queryset(
+                    FarmerStaff.objects.filter(farmer=farmer),
+                    request.user,
+                ).get(id=staff_id)
+            except (FarmerStaff.DoesNotExist, TypeError, ValueError):
                 failed.append(item.get('name', str(staff_id)))
+                errors.append(f"Invalid staff ID: {staff_id}")
+                continue
 
-        return Response({'success': True, 'created': created, 'failed': failed}, status=status.HTTP_201_CREATED)
+            try:
+                self._create_payroll_for_period(
+                    staff,
+                    farmer=farmer,
+                    period_start=period_start,
+                    period_end=period_end,
+                    payment_date=payment_date,
+                    incentive=self._parse_incentive(item.get('incentive')),
+                    method=method,
+                    advance_deduction=item.get('advance'),
+                )
+                created += 1
+            except ValueError as exc:
+                failed.append(item.get('name', str(staff_id)))
+                errors.append(str(exc))
+
+        return Response(
+            {
+                'success': created > 0,
+                'created': created,
+                'failed': failed,
+                'errors': errors,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=False, methods=['post'])
     def update_employee_rate(self, request):
@@ -4508,8 +6511,18 @@ class StaffPayrollViewSet(viewsets.ModelViewSet):
         if not staff_id or new_rate is None:
             return Response({'error': 'staff_id and rate are required'}, status=status.HTTP_400_BAD_REQUEST)
 
+        farmer = get_farmer_profile(request.user)
+        if farmer is None:
+            return Response(
+                {'error': 'Farmer profile is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         try:
-            staff = FarmerStaff.objects.get(id=staff_id, farmer=request.user.profile)
+            staff = _manager_visible_staff_queryset(
+                FarmerStaff.objects.filter(farmer=farmer),
+                request.user,
+            ).get(id=staff_id)
             rate_val = float(new_rate)
             staff.salary = rate_val
             if frequency:
@@ -4527,7 +6540,7 @@ class StaffPayrollViewSet(viewsets.ModelViewSet):
 
             staff.save()
             return Response({'success': True}, status=status.HTTP_200_OK)
-        except FarmerStaff.DoesNotExist:
+        except (FarmerStaff.DoesNotExist, TypeError, ValueError):
             return Response({'error': 'Invalid staff ID'}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -4571,6 +6584,115 @@ class ExpenseDropdownAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class StaffFormOptionsAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_summary='Get staff form options',
+        responses={200: openapi.Response('Staff form options')},
+        tags=['Mobile - 09. Employee Management'],
+    )
+    def get(self, request):
+        from apps.farmer.access import available_manager_permissions
+        from apps.superadmin.models import DocumentType, Subscription
+
+        farmer = get_farmer_profile(request.user)
+        if farmer is None:
+            return Response(
+                {'detail': 'A farmer account is required to add staff.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        active_manager = _manager_for_request(request.user)
+        managers = FarmerStaff.objects.filter(farmer=farmer, status='0')
+        if active_manager:
+            managers = managers.filter(id=active_manager.id)
+        else:
+            managers = managers.filter(
+                Q(is_role_manager=True) | Q(role__iexact='Manager')
+            )
+
+        subscription = Subscription.objects.filter(
+            farmer=farmer,
+            subscription_status='active',
+        ).select_related('package').order_by('-created_at').first()
+        max_managers = None
+        active_manager_count = FarmerStaff.objects.filter(
+            farmer=farmer,
+            is_role_manager=True,
+            status='0',
+        ).count()
+        if subscription and subscription.package:
+            import re
+
+            match = re.search(r'\d+', str(subscription.package.my_users or ''))
+            if match:
+                max_managers = int(match.group())
+
+        return Response({
+            'document_types': list(
+                DocumentType.objects.filter(is_active=True)
+                .order_by('name')
+                .values('id', 'name')
+            ),
+            'reporting_managers': list(
+                managers.order_by('name').values('id', 'name')
+            ),
+            'permissions': available_manager_permissions(farmer),
+            'is_acting_as_manager': active_manager is not None,
+            'active_manager_id': active_manager.id if active_manager else None,
+            'has_active_subscription': bool(
+                subscription and subscription.package
+            ),
+            'manager_limit': max_managers,
+            'active_manager_count': active_manager_count,
+            'manager_limit_reached': (
+                max_managers is not None
+                and active_manager_count >= max_managers
+            ),
+        }, status=status.HTTP_200_OK)
+
+
+class QuickAddStaffDocumentTypeAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_summary='Quick add staff document type',
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            properties={
+                'name': openapi.Schema(type=openapi.TYPE_STRING),
+                'description': openapi.Schema(type=openapi.TYPE_STRING),
+            },
+            required=['name'],
+        ),
+        responses={200: openapi.Response('Document type added'), 400: openapi.Response('Invalid input')},
+        tags=['Mobile - 09. Employee Management'],
+    )
+    def post(self, request):
+        from apps.superadmin.models import DocumentType
+
+        name = _normalize_quick_add_name(request.data.get('name'))
+        description = str(request.data.get('description') or '').strip()
+        if not name:
+            return Response(
+                {'success': False, 'error': 'Document type name is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        document_type = _quick_add_get_or_create(
+            DocumentType,
+            name,
+            {'description': description, 'is_active': True},
+        )
+
+        return Response({
+            'success': True,
+            'id': document_type.id,
+            'name': document_type.name,
+        }, status=status.HTTP_200_OK)
+
+
 class DesignationAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -4597,17 +6719,14 @@ class QuickAddDesignationAPIView(APIView):
         tags=['Mobile - 13. System Dropdowns'],
     )
     def post(self, request):
-        name = request.data.get('name', '').strip()
-        description = request.data.get('description', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
+        description = str(request.data.get('description') or '').strip()
         if not name:
             return Response({'success': False, 'error': 'Designation name is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        desig = Designation.objects.filter(name__iexact=name).first()
-        if not desig:
-            desig = Designation.objects.create(name=name, description=description, is_active=True)
-        elif not desig.is_active:
-            desig.is_active = True
-            desig.save()
+        desig = _quick_add_get_or_create(
+            Designation, name, {'description': description, 'is_active': True}
+        )
 
         return Response({
             'success': True,
@@ -4640,13 +6759,17 @@ class QuickAddServiceClassAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import LocationCategory
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Service Class name cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
         # Website parity (quick_add_service_class view)
-        obj, created = LocationCategory.objects.get_or_create(
-            name=name,
-            defaults={'description': f'Auto-created service class: {name}', 'is_active': True},
+        obj = _quick_add_get_or_create(
+            LocationCategory,
+            name,
+            {
+                'description': f'Auto-created service class: {name}',
+                'is_active': True,
+            },
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4675,13 +6798,17 @@ class QuickAddWorkTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import ManPowerWorkType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Skill name cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
         # Website parity (ajax_quick_add_worker_skill view)
-        obj, created = ManPowerWorkType.objects.get_or_create(
-            name=name,
-            defaults={'description': f'Auto-created skill: {name}', 'is_active': True},
+        obj = _quick_add_get_or_create(
+            ManPowerWorkType,
+            name,
+            {
+                'description': f'Auto-created skill: {name}',
+                'is_active': True,
+            },
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4766,6 +6893,50 @@ class DocumentTypeListAPIView(APIView):
         return Response(list(DocumentCategory.objects.filter(is_active=True).values('id', 'name')), status=status.HTTP_200_OK)
 
 
+def _normalize_quick_add_name(value):
+    if not isinstance(value, str):
+        return ''
+    return ' '.join(value.split())
+
+
+def _quick_add_find_existing(model, name, *, name_field='name', filters=None):
+    normalized_name = _normalize_quick_add_name(name)
+    if not normalized_name:
+        return None
+
+    pattern = r'^\s*' + r'\s+'.join(
+        re.escape(part) for part in normalized_name.split()
+    ) + r'\s*$'
+    return model.objects.filter(**(filters or {})).filter(
+        **{f'{name_field}__iregex': pattern}
+    ).first()
+
+
+def _quick_add_get_or_create(
+    model,
+    name,
+    defaults,
+    *,
+    name_field='name',
+    filters=None,
+):
+    """Reuse a matching option regardless of case or repeated whitespace."""
+    normalized_name = _normalize_quick_add_name(name)
+    if not normalized_name:
+        raise ValueError('A non-empty name is required.')
+
+    queryset = model.objects.filter(**(filters or {}))
+    obj = _quick_add_find_existing(
+        model, normalized_name, name_field=name_field, filters=filters
+    )
+    if obj is None:
+        obj = queryset.create(**{name_field: normalized_name}, **defaults)
+    elif hasattr(obj, 'is_active') and not obj.is_active:
+        obj.is_active = True
+        obj.save(update_fields=['is_active'])
+    return obj
+
+
 class QuickAddCropAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -4783,17 +6954,27 @@ class QuickAddCropAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import Crop
-        name = request.data.get('crop_name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('crop_name'))
         if not name:
             return Response({'success': False, 'error': 'Crop name cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        crop_type = CropType.objects.filter(name__iexact=name).first()
-        if not crop_type:
-            crop_type = CropType.objects.create(name=name, description=f'Auto-created crop type for {name}', is_active=True)
-
-        crop = Crop.objects.filter(name__iexact=name).first()
-        if not crop:
-            crop = Crop.objects.create(name=name, crop_type=crop_type, description=f'Auto-created crop: {name}', is_active=True)
+        crop_type = _quick_add_get_or_create(
+            CropType,
+            name,
+            {
+                'description': f'Auto-created crop type for {name}',
+                'is_active': True,
+            },
+        )
+        crop = _quick_add_get_or_create(
+            Crop,
+            name,
+            {
+                'crop_type': crop_type,
+                'description': f'Auto-created crop: {name}',
+                'is_active': True,
+            },
+        )
 
         return Response({
             'success': True,
@@ -4818,11 +6999,12 @@ class QuickAddSoilTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import SoilType
-        name = request.data.get('soil_name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('soil_name'))
         if not name:
             return Response({'success': False, 'error': 'Soil type cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = SoilType.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created soil type: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            SoilType, name,
+            {'description': f'Auto-created soil type: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4842,11 +7024,12 @@ class QuickAddIrrigationTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import IrrigationType
-        name = request.data.get('irrigation_name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('irrigation_name'))
         if not name:
             return Response({'success': False, 'error': 'Irrigation type cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = IrrigationType.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created irrigation type: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            IrrigationType, name,
+            {'description': f'Auto-created irrigation type: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4866,11 +7049,12 @@ class QuickAddWaterSourceAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import WaterSourceType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Water source cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = WaterSourceType.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created water source: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            WaterSourceType, name,
+            {'description': f'Auto-created water source: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4890,11 +7074,12 @@ class QuickAddElectricityTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import ElectricityType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Electricity type cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = ElectricityType.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created electricity type: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            ElectricityType, name,
+            {'description': f'Auto-created electricity type: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4914,11 +7099,12 @@ class QuickAddFarmingTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import FarmingType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Farming type cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = FarmingType.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created farming type: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            FarmingType, name,
+            {'description': f'Auto-created farming type: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4938,11 +7124,12 @@ class QuickAddFencingTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import FencingType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Fencing type cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = FencingType.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created fencing type: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            FencingType, name,
+            {'description': f'Auto-created fencing type: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4962,11 +7149,12 @@ class QuickAddMaintenanceScheduleAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import MaintenanceSchedule
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Maintenance schedule cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = MaintenanceSchedule.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created maintenance schedule: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            MaintenanceSchedule, name,
+            {'description': f'Auto-created maintenance schedule: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -4986,11 +7174,12 @@ class QuickAddDocumentTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import DocumentCategory
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Document type cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = DocumentCategory.objects.get_or_create(
-            name=name, defaults={'document_type': 'My Land', 'description': f'Auto-created document type: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            DocumentCategory, name,
+            {'document_type': 'My Land', 'description': f'Auto-created document type: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -5055,11 +7244,12 @@ class QuickAddCropCategoryAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import CropCategory
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Crop category cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = CropCategory.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created crop category: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            CropCategory, name,
+            {'description': f'Auto-created crop category: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -5079,11 +7269,12 @@ class QuickAddCropPatternAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import CropPattern
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Crop pattern cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = CropPattern.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created crop pattern: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            CropPattern, name,
+            {'description': f'Auto-created crop pattern: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -5103,11 +7294,12 @@ class QuickAddCropVarietyAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import CropVariety
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Crop variety cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = CropVariety.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created crop variety: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            CropVariety, name,
+            {'description': f'Auto-created crop variety: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -5127,11 +7319,12 @@ class QuickAddCropQualityAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import CropQuality
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Crop quality cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
-        obj, created = CropQuality.objects.get_or_create(
-            name=name, defaults={'description': f'Auto-created crop quality: {name}', 'is_active': True}
+        obj = _quick_add_get_or_create(
+            CropQuality, name,
+            {'description': f'Auto-created crop quality: {name}', 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -5154,12 +7347,12 @@ class FarmDocumentUploadAPIView(APIView):
         file = request.FILES.get('farm_documents')
         if not file:
             return Response({'success': False, 'error': 'No file provided.'}, status=status.HTTP_400_BAD_REQUEST)
-        
+
         path = default_storage.save(f'farm_documents/{file.name}', file)
         file_url = default_storage.url(path)
         if not file_url.startswith('http'):
             file_url = request.build_absolute_uri(file_url)
-        
+
         return Response({'success': True, 'file_url': file_url}, status=status.HTTP_200_OK)
 
 
@@ -5634,7 +7827,7 @@ class RentalEquipmentViewSet(viewsets.ReadOnlyModelViewSet):
             'results': results,
         })
 
- 
+
 
 customer_status_param = openapi.Parameter('status', openapi.IN_QUERY, description="Filter by status (Active / Inactive)", type=openapi.TYPE_STRING)
 outstanding_type_param = openapi.Parameter('type', openapi.IN_QUERY, description="Filter outstanding by type: vendor (payables) or customer (receivables)", type=openapi.TYPE_STRING)
@@ -5666,6 +7859,57 @@ class FarmerCustomerViewSet(viewsets.ModelViewSet):
             from django.db.models import Q
             qs = qs.filter(Q(name__icontains=search) | Q(company_name__icontains=search))
         return qs
+
+    def create(self, request, *args, **kwargs):
+        from apps.farmer.models import FarmerCustomer
+
+        payload = request.data.copy()
+        name = _normalize_quick_add_name(payload.get('name'))
+        if name:
+            payload['name'] = name
+        serializer = self.get_serializer(data=payload)
+        serializer.is_valid(raise_exception=True)
+
+        contact_number = str(
+            serializer.validated_data.get('contact_number') or ''
+        ).strip()
+        phone_digits = re.sub(r'\D', '', contact_number)
+        if phone_digits:
+            farmer = get_farmer_profile(request.user)
+            normalized_name = _normalize_quick_add_name(
+                serializer.validated_data.get('name')
+            )
+            name_pattern = r'^\s*' + r'\s+'.join(
+                re.escape(part) for part in normalized_name.split()
+            ) + r'\s*$'
+            existing = next(
+                (
+                    customer
+                    for customer in FarmerCustomer.objects.filter(
+                        farmer=farmer,
+                        name__iregex=name_pattern,
+                    )
+                    if re.sub(
+                        r'\D',
+                        '',
+                        customer.contact_number or '',
+                    ) == phone_digits
+                ),
+                None,
+            )
+            if existing is not None:
+                return Response(
+                    self.get_serializer(existing).data,
+                    status=status.HTTP_200_OK,
+                )
+
+        self.perform_create(serializer)
+        headers = self.get_success_headers(serializer.data)
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED,
+            headers=headers,
+        )
 
     def perform_create(self, serializer):
         serializer.save(farmer=get_farmer_profile(self.request.user))
@@ -5879,6 +8123,42 @@ class FarmerOutstandingViewSet(viewsets.ModelViewSet):
             qs = qs.filter(status__iexact=status)
         return qs
 
+    def _linked_sale_transaction(self, outstanding, invoice_no=None):
+        from apps.farmer.models import LedgerTransaction
+
+        invoice = invoice_no if invoice_no is not None else outstanding.invoice_no
+        match = re.search(r'Sale #(\d+)', invoice or '')
+        if not match:
+            return None
+        return LedgerTransaction.objects.filter(
+            farmer=get_farmer_profile(self.request.user),
+            id=int(match.group(1)),
+        ).first()
+
+    def _validate_sale_is_active(self, transaction):
+        if transaction is None:
+            return
+        inactive_error = _inactive_transaction_error(
+            transaction.farmer,
+            farms=[transaction.farm],
+            related_text=[transaction.tags, transaction.description],
+        )
+        if inactive_error:
+            raise ValidationError({'detail': inactive_error})
+
+    def perform_update(self, serializer):
+        outstanding = serializer.instance
+        self._validate_sale_is_active(
+            self._linked_sale_transaction(outstanding)
+        )
+        self._validate_sale_is_active(
+            self._linked_sale_transaction(
+                outstanding,
+                serializer.validated_data.get('invoice_no'),
+            )
+        )
+        serializer.save()
+
     @swagger_auto_schema(
         operation_summary='Pay Outstanding (Full or Partial)',
         operation_description='Settles an outstanding invoice. Supports full payment or partial payment with payment method and notes.',
@@ -5899,6 +8179,19 @@ class FarmerOutstandingViewSet(viewsets.ModelViewSet):
         outstanding = self.get_object()
         import datetime, re
         from apps.farmer.models import LedgerTransaction
+
+        sale_trans = self._linked_sale_transaction(outstanding)
+        if sale_trans is not None:
+            inactive_error = _inactive_transaction_error(
+                sale_trans.farmer,
+                farms=[sale_trans.farm],
+                related_text=[sale_trans.tags, sale_trans.description],
+            )
+            if inactive_error:
+                return Response(
+                    {'success': False, 'error': inactive_error},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         payment_type = request.data.get('payment_type', 'full')
         payment_method = request.data.get('payment_method', 'Cash')
@@ -5925,24 +8218,19 @@ class FarmerOutstandingViewSet(viewsets.ModelViewSet):
         outstanding.save()
 
         # Synchronize linked parent sale transaction
-        sale_id_match = re.search(r'Sale #(\d+)', outstanding.invoice_no)
-        sale_trans = None
-        if sale_id_match:
-            sale_id = int(sale_id_match.group(1))
-            sale_trans = LedgerTransaction.objects.filter(farmer=get_farmer_profile(request.user), id=sale_id).first()
-            if sale_trans:
-                st_tags = sale_trans.tags or ''
-                if 'Paid:' in st_tags:
-                    st_tags = re.sub(r'Paid:\s*₹?[\d\.]+', f'Paid: ₹{new_amount_paid:.2f}', st_tags)
-                else:
-                    st_tags += f' | Paid: ₹{new_amount_paid:.2f}'
-                if 'Balance:' in st_tags:
-                    st_tags = re.sub(r'Balance:\s*₹?[\d\.]+', f'Balance: ₹{new_balance:.2f}', st_tags)
-                else:
-                    st_tags += f' | Balance: ₹{new_balance:.2f}'
-                sale_trans.tags = st_tags
-                sale_trans.status = 'Received' if new_amount_paid >= float(outstanding.amount_total) else 'Partial'
-                sale_trans.save()
+        if sale_trans:
+            st_tags = sale_trans.tags or ''
+            if 'Paid:' in st_tags:
+                st_tags = re.sub(r'Paid:\s*₹?[\d\.]+', f'Paid: ₹{new_amount_paid:.2f}', st_tags)
+            else:
+                st_tags += f' | Paid: ₹{new_amount_paid:.2f}'
+            if 'Balance:' in st_tags:
+                st_tags = re.sub(r'Balance:\s*₹?[\d\.]+', f'Balance: ₹{new_balance:.2f}', st_tags)
+            else:
+                st_tags += f' | Balance: ₹{new_balance:.2f}'
+            sale_trans.tags = st_tags
+            sale_trans.status = 'Received' if new_amount_paid >= float(outstanding.amount_total) else 'Partial'
+            sale_trans.save()
 
         cust_name = outstanding.customer.name if outstanding.customer else "Customer"
         desc = f"Received Payment for Invoice {outstanding.invoice_no} ({cust_name})"
@@ -6205,6 +8493,12 @@ class CropSellAPIView(APIView):
             )
         except CropSplit.DoesNotExist:
             return Response({'success': False, 'error': 'Crop split not found.'}, status=404)
+        inactive_farm_error = _inactive_farm_error(split.farm)
+        if inactive_farm_error:
+            return Response(
+                inactive_farm_error,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if (split.stage or '').lower() == 'inactive':
             return Response(
                 {'success': False, 'error': 'Inactive crops are view-only and cannot be sold.'},
@@ -6868,6 +9162,7 @@ class DeactivateLandAPIView(APIView):
     )
     def post(self, request):
         land_id = request.data.get('id')
+        action = str(request.data.get('action') or '').strip().lower()
         if not land_id:
             return Response({'error': 'id is required'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -6876,11 +9171,74 @@ class DeactivateLandAPIView(APIView):
         except Farm.DoesNotExist:
             return Response({'error': 'Farm not found'}, status=status.HTTP_404_NOT_FOUND)
 
+        if action == 'set_active':
+            from apps.farmer.views import _is_farm_inactive
+            if not _is_farm_inactive(farm):
+                return Response({
+                    'success': True,
+                    'is_inactive': False,
+                    'message': f"Farm '{farm.land_name}' is already Active.",
+                })
+            return Response({
+                'success': False,
+                'is_inactive': True,
+                'can_reactivate': False,
+                'error': (
+                    f"Farm '{farm.land_name}' is permanently inactive and "
+                    'cannot be reactivated.'
+                ),
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        if action == 'set_inactive':
+            farm.health_indicator = 'Inactive'
+            notes = str(farm.notes or '')
+            if '[INACTIVE]' not in notes:
+                notes = f"{notes} [INACTIVE]".strip()
+            farm.notes = notes
+            farm.save(update_fields=['health_indicator', 'notes'])
+
+            for split in farm.splits.exclude(
+                stage__in=['Inactive', 'Harvested', 'Sold']
+            ):
+                split_notes = str(split.crop_notes or '')
+                import re
+                split_notes = re.sub(
+                    r'\[PREV_STAGE:[^\]]+\]', '', split_notes
+                ).strip()
+                split_notes = f"{split_notes} [PREV_STAGE:{split.stage}]".strip()
+                split.crop_notes = split_notes
+                split.stage = 'Inactive'
+                split.save(update_fields=['crop_notes', 'stage'])
+
+            from apps.farmer.models import FarmActivity
+            FarmActivity.objects.create(
+                farm=farm,
+                activity_type='Other Land Care',
+                asset_name=f"Farm '{farm.land_name}' Inactivated",
+                quantity_metric=f"{farm.total_area} Ac",
+                operator_name='Mobile App',
+                notes=f"Farm land marked Inactive in mobile app.",
+            )
+            return Response({
+                'success': True,
+                'inactivated': True,
+                'message': f"Farm '{farm.land_name}' has been marked as Inactive.",
+            }, status=status.HTTP_200_OK)
+
         from apps.farmer.deletion_rules import farm_delete_block_reason
 
         block_reason = farm_delete_block_reason(farm)
         if block_reason:
-            return Response({'error': block_reason}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({
+                'success': False,
+                'has_dependencies': True,
+                'farm_id': farm.id,
+                'land_name': farm.land_name,
+                'error': (
+                    f"{block_reason} Mark the farm as Inactive to preserve "
+                    'its records.'
+                ),
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         land_name = farm.land_name
         farm.delete()
@@ -7097,21 +9455,13 @@ class EditMyLandAPIView(APIView):
             split.harvest_type = request.data['harvest_type']
             updated.append('harvest_type')
 
-        # Total planned flushes / pickings (Multiple Harvest), same
-        # defaults as the website (single -> 1, multiple -> 3).
-        h_type = split.harvest_type or 'single'
-        is_multi = h_type in ['multiple', 'Multiple Harvest']
-        if 'total_flushes' in request.data:
-            try:
-                split.total_flushes = max(1, min(50, int(request.data['total_flushes'])))
-            except (TypeError, ValueError):
-                split.total_flushes = 3 if is_multi else 1
-            updated.append('total_flushes')
-        elif 'harvest_type' in request.data:
-            split.total_flushes = 3 if is_multi else 1
-            updated.append('total_flushes')
-        elif split.total_flushes in [None, 0]:
-            split.total_flushes = 3 if is_multi else 1
+        is_multi = str(split.harvest_type or 'single').strip().lower() in {
+            'multiple',
+            'multiple harvest',
+        }
+        desired_total_flushes = None if is_multi else 1
+        if split.total_flushes != desired_total_flushes:
+            split.total_flushes = desired_total_flushes
             updated.append('total_flushes')
 
         if updated:
@@ -7918,6 +10268,12 @@ class HarvestedCropsAPIView(APIView):
                     {'error': 'This crop split is not available for sale.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            inactive_farm_error = _inactive_farm_error(split.farm)
+            if inactive_farm_error:
+                return Response(
+                    inactive_farm_error,
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             row, available, _, _, _ = _harvest_stock_row(split)
             if available <= 0.001:
                 return Response(
@@ -8080,15 +10436,20 @@ class CustomerTypeListAPIView(APIView):
         ))
     def post(self, request):
         from apps.superadmin.models import CustomerType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'error': 'Name is required'}, status=status.HTTP_400_BAD_REQUEST)
-        ct, created = CustomerType.objects.get_or_create(
-            name__iexact=name,
-            defaults={'name': name, 'description': request.data.get('description', ''), 'is_active': True},
+        existing = _quick_add_find_existing(CustomerType, name)
+        ct = _quick_add_get_or_create(
+            CustomerType,
+            name,
+            {
+                'description': str(request.data.get('description') or '').strip(),
+                'is_active': True,
+            },
         )
         return Response({'id': ct.id, 'name': ct.name, 'description': ct.description},
-                        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+                        status=status.HTTP_200_OK if existing else status.HTTP_201_CREATED)
 
 
 class SaleCreateAPIView(APIView):
@@ -8280,6 +10641,9 @@ class SaleCreateAPIView(APIView):
                     ).first()
                     if split is None:
                         raise ValueError('Harvested crop split not found.')
+                    inactive_farm_error = _inactive_farm_error(split.farm)
+                    if inactive_farm_error:
+                        raise ValueError(inactive_farm_error['error'])
                     if (split.stage or '').lower() in ['completed', 'inactive']:
                         raise ValueError('This crop split is not available for sale.')
                     if farm_id and str(split.farm_id) != str(farm_id):
@@ -8552,18 +10916,21 @@ class QuickAddTaskCategoryAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import TaskCategory
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Category name is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        description = request.data.get('description', '').strip()
+        description = str(request.data.get('description') or '').strip()
         is_farm_required = request.data.get('is_farm_required', False)
         is_crop_required = request.data.get('is_crop_required', False)
-        obj, created = TaskCategory.objects.get_or_create(
-            name=name, defaults={
+        obj = _quick_add_get_or_create(
+            TaskCategory,
+            name,
+            {
                 'description': description,
                 'is_farm_required': is_farm_required,
                 'is_crop_required': is_crop_required,
-            }
+                'is_active': True,
+            },
         )
         return Response({'success': True, 'task_category_id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -8586,12 +10953,14 @@ class QuickAddTaskPriorityAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import TaskPriority
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Priority name is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        description = request.data.get('description', '').strip()
-        obj, created = TaskPriority.objects.get_or_create(
-            name=name, defaults={'description': description}
+        description = str(request.data.get('description') or '').strip()
+        obj = _quick_add_get_or_create(
+            TaskPriority,
+            name,
+            {'description': description, 'is_active': True},
         )
         return Response({'success': True, 'task_priority_id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -8613,12 +10982,14 @@ class QuickAddExpenseTypeAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import ExpenseType
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Expense type name is required.'}, status=status.HTTP_400_BAD_REQUEST)
         is_vendor_based = request.data.get('is_vendor_based', False)
-        obj, created = ExpenseType.objects.get_or_create(
-            name=name, defaults={'is_vendor_based': is_vendor_based, 'is_active': True}
+        obj = _quick_add_get_or_create(
+            ExpenseType,
+            name,
+            {'is_vendor_based': is_vendor_based, 'is_active': True},
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name, 'is_vendor_based': obj.is_vendor_based}, status=status.HTTP_200_OK)
 
@@ -8639,12 +11010,12 @@ class QuickAddExpenseUnitAPIView(APIView):
     )
     def post(self, request):
         from apps.superadmin.models import ExpenseUnit
-        name = request.data.get('name', '').strip()
+        name = _normalize_quick_add_name(request.data.get('name'))
         if not name:
             return Response({'success': False, 'error': 'Unit name is required.'}, status=status.HTTP_400_BAD_REQUEST)
         slug = name.lower().replace(' ', '_')
-        obj, created = ExpenseUnit.objects.get_or_create(
-            name=name, defaults={'slug': slug, 'is_active': True}
+        obj = _quick_add_get_or_create(
+            ExpenseUnit, name, {'slug': slug, 'is_active': True}
         )
         return Response({'success': True, 'id': obj.id, 'name': obj.name}, status=status.HTTP_200_OK)
 
@@ -8666,15 +11037,17 @@ class QuickAddExpenseVendorAPIView(APIView):
         tags=['Mobile - 13. System Dropdowns'],
     )
     def post(self, request):
-        vendor_name = request.data.get('vendor_name', '').strip()
+        vendor_name = _normalize_quick_add_name(request.data.get('vendor_name'))
         if not vendor_name:
             return Response({'success': False, 'error': 'Vendor name is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        business_name = request.data.get('business_name', '').strip() or vendor_name
-        mobile_number = request.data.get('mobile_number', '').strip()
-        vendor, created = FarmerVendor.objects.get_or_create(
-            farmer=get_farmer_profile(request.user),
-            vendor_name=vendor_name,
-            defaults={'business_name': business_name, 'mobile_number': mobile_number}
+        business_name = str(request.data.get('business_name') or '').strip() or vendor_name
+        mobile_number = str(request.data.get('mobile_number') or '').strip()
+        vendor = _quick_add_get_or_create(
+            FarmerVendor,
+            vendor_name,
+            {'business_name': business_name, 'mobile_number': mobile_number},
+            name_field='vendor_name',
+            filters={'farmer': get_farmer_profile(request.user)},
         )
         return Response({'success': True, 'id': vendor.id, 'vendor_name': vendor.vendor_name}, status=status.HTTP_200_OK)
 
@@ -9105,6 +11478,10 @@ switch_profile_request_body = openapi.Schema(
             description="Target profile type: 'farmer' or 'manager'.",
             enum=['farmer', 'manager'],
         ),
+        'staff_id': openapi.Schema(
+            type=openapi.TYPE_INTEGER,
+            description='Required when switching to one of multiple manager profiles.',
+        ),
     },
 )
 
@@ -9116,7 +11493,7 @@ class AvailableProfilesAPIView(APIView):
         operation_summary="Get Available Profiles for Switching",
         operation_description=(
             "Returns the farmer and/or manager profiles linked to the authenticated "
-            "user's mobile number, plus the currently active profile type."
+            "user, including each manager staff_id, plus the currently active profile."
         ),
         responses={
             200: openapi.Response("Available profiles"),
@@ -9127,6 +11504,7 @@ class AvailableProfilesAPIView(APIView):
     def get(self, request):
         user = request.user
         active = ACTIVE_PROFILE_TYPE.get()
+        active_staff_id = ACTIVE_STAFF_ID.get()
         profile = getattr(user, 'profile', None)
 
         def is_inactive(value):
@@ -9134,17 +11512,22 @@ class AvailableProfilesAPIView(APIView):
                 '1', 'inactive', 'suspended', 'suspended locked', 'locked',
             }
 
-        # Retrieve all active manager assignments
-        staff_assignments = FarmerStaff.objects.filter(
-            user=user
-        ).exclude(
-            status__in=['1', 'inactive', 'suspended', 'suspended locked', 'locked']
-        ).select_related('farmer', 'user')
+        # Only active manager-access assignments can be switched to as a manager.
+        staff_assignments = [
+            staff for staff in FarmerStaff.objects.filter(
+                user=user,
+                is_role_manager=True,
+                farmer__isnull=False,
+            ).select_related('farmer', 'user').order_by('id')
+            if not _is_inactive_login_status(staff.status)
+        ]
 
         if active not in ('farmer', 'manager'):
-            active = 'manager' if staff_assignments.filter(
-                farmer__isnull=False
-            ).exists() else 'farmer'
+            first_manager_id = staff_assignments[0].id if staff_assignments else None
+            active = 'manager' if first_manager_id is not None else 'farmer'
+            active_staff_id = first_manager_id
+        elif active == 'manager' and active_staff_id is None:
+            active_staff_id = staff_assignments[0].id if staff_assignments else None
 
         profiles = []
 
@@ -9186,13 +11569,14 @@ class AvailableProfilesAPIView(APIView):
                     'Manager' if staff.is_role_manager else 'Staff'
                 ),
                 'mobile': staff.mobile_number,
-                'is_active': active == 'manager',
+                'is_active': active == 'manager' and active_staff_id == staff.id,
                 'is_account_active': True,
             })
 
         return Response({
             'success': True,
             'current_profile': active,
+            'active_staff_id': active_staff_id if active == 'manager' else None,
             'profiles': profiles,
         }, status=status.HTTP_200_OK)
 
@@ -9237,19 +11621,42 @@ class SwitchProfileAPIView(APIView):
         # Validation failures use 400 (not 403) so the mobile app retains the
         # current session — HttpService force-logs-out on 401/403 responses.
         if profile_type == 'manager':
-            staff = _get_user_staff_assignment(user, manager_only=True)
+            manager_assignments = [
+                assignment for assignment in FarmerStaff.objects.filter(
+                    user=user,
+                    is_role_manager=True,
+                ).select_related('farmer').order_by('id')
+                if not _is_inactive_login_status(assignment.status)
+            ]
+            raw_staff_id = request.data.get('staff_id')
+            if raw_staff_id not in (None, ''):
+                try:
+                    staff_id = int(raw_staff_id)
+                except (TypeError, ValueError):
+                    return Response(
+                        {'success': False, 'error': 'staff_id must be a valid manager profile id.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                staff = next(
+                    (assignment for assignment in manager_assignments if assignment.id == staff_id),
+                    None,
+                )
+            else:
+                if len(manager_assignments) > 1:
+                    return Response(
+                        {'success': False, 'error': 'staff_id is required when multiple manager profiles are available.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                staff = manager_assignments[0] if manager_assignments else None
             if staff is None or not staff.farmer_id:
                 return Response(
                     {'success': False, 'error': 'Manager profile is not available for this account.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if str(getattr(staff, 'status', '0')) == "1":
-                return Response(
-                    {'success': False, 'error': 'Your account has been suspended/locked. Access is disabled.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
             farmer_profile = staff.farmer
-            if farmer_profile is None or str(getattr(farmer_profile, 'status', '0')) == "1":
+            if farmer_profile is None or _is_inactive_login_status(
+                getattr(farmer_profile, 'status', '0')
+            ):
                 return Response(
                     {'success': False, 'error': 'The farm account linked to this manager is suspended.'},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -9289,6 +11696,8 @@ class SwitchProfileAPIView(APIView):
         refresh = RefreshToken.for_user(user)
         refresh['farmer_id'] = farmer_id
         refresh['profile_type'] = profile_type
+        if profile_type == 'manager':
+            refresh['staff_id'] = staff.id
 
         return Response({
             'success': True,
@@ -9607,6 +12016,12 @@ class RecordCropLossAPIView(APIView):
             split = CropSplit.objects.select_related('farm', 'crop').get(id=split_id, farm__farmer=profile)
         except (CropSplit.DoesNotExist, TypeError, ValueError):
             return Response({'success': False, 'error': 'Harvest stock record not found.'}, status=status.HTTP_400_BAD_REQUEST)
+        inactive_farm_error = _inactive_farm_error(split.farm)
+        if inactive_farm_error:
+            return Response(
+                inactive_farm_error,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             loss_qty = Decimal(str(request.data.get('loss_quantity', '0')))

@@ -48,9 +48,16 @@ class MobileJWTAuthentication(JWTAuthentication):
             return False
         from apps.farmer.models import FarmerStaff
 
-        staff = FarmerStaff.objects.filter(user_id=user_id).first()
-        if staff is None or not staff.is_role_manager:
-            return False
-        return str(staff.status or '').strip().lower() not in {
-            '1', 'inactive', 'suspended', 'suspended locked', 'locked',
-        }
+        staff_assignments = FarmerStaff.objects.filter(
+            user_id=user_id,
+            is_role_manager=True,
+        )
+        staff_id = validated_token.get('staff_id')
+        if staff_id is not None:
+            staff_assignments = staff_assignments.filter(id=staff_id)
+        return any(
+            str(staff.status or '').strip().lower() not in {
+                '1', 'inactive', 'suspended', 'suspended locked', 'locked',
+            }
+            for staff in staff_assignments
+        )

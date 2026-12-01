@@ -5,7 +5,7 @@ from django.conf import settings
 from apps.superadmin.models import Country, State, City
 
 class Command(BaseCommand):
-    help = 'Seeds database with countries, states, and cities from JS files.'
+    help = 'Seeds database with countries, states, and cities from JS files (India only for states/cities).'
 
     def parse_js_to_json(self, file_path):
         with open(file_path, 'r', encoding='utf-8') as f:
@@ -27,6 +27,7 @@ class Command(BaseCommand):
         self.stdout.write("Loading countries...")
         countries_data = self.parse_js_to_json(countries_file)
         country_objects = []
+        india_id = '101'
         for c in countries_data:
             country_objects.append(Country(
                 id=c['id'],
@@ -35,13 +36,23 @@ class Command(BaseCommand):
                 phone_code=c.get('phone_code', ''),
                 status=c.get('status', '0')
             ))
+            if c.get('name', '').lower() == 'india' or c.get('sort_name') == 'IN':
+                india_id = str(c['id'])
         Country.objects.bulk_create(country_objects, ignore_conflicts=True)
         self.stdout.write(self.style.SUCCESS(f"Loaded {len(country_objects)} countries."))
 
-        self.stdout.write("Loading states...")
+        # Clean up any non-Indian states and cities
+        self.stdout.write("Removing non-India states and cities...")
+        City.objects.exclude(state__country_id=india_id).delete()
+        State.objects.exclude(country_id=india_id).delete()
+
+        self.stdout.write("Loading India states...")
         states_data = self.parse_js_to_json(states_file)
+        india_states_data = [s for s in states_data if str(s.get('country_id')) == india_id]
+        india_state_ids = {str(s['id']) for s in india_states_data}
+
         state_objects = []
-        for s in states_data:
+        for s in india_states_data:
             state_objects.append(State(
                 id=s['id'],
                 country_id=s['country_id'],
@@ -49,14 +60,14 @@ class Command(BaseCommand):
                 status=s.get('status', '0')
             ))
         State.objects.bulk_create(state_objects, ignore_conflicts=True)
-        self.stdout.write(self.style.SUCCESS(f"Loaded {len(state_objects)} states."))
+        self.stdout.write(self.style.SUCCESS(f"Loaded {len(state_objects)} India states."))
 
-        self.stdout.write("Loading cities...")
+        self.stdout.write("Loading cities for India states...")
         cities_data = self.parse_js_to_json(cities_file)
+        india_cities_data = [c for c in cities_data if str(c.get('state_id')) in india_state_ids]
         
-        # Bulk create cities in chunks since there are 48,000+ records
         city_objects = []
-        for c in cities_data:
+        for c in india_cities_data:
             city_objects.append(City(
                 id=c['id'],
                 state_id=c['state_id'],
@@ -66,6 +77,6 @@ class Command(BaseCommand):
             ))
         
         City.objects.bulk_create(city_objects, batch_size=1000, ignore_conflicts=True)
-        self.stdout.write(self.style.SUCCESS(f"Loaded {len(city_objects)} cities."))
+        self.stdout.write(self.style.SUCCESS(f"Loaded {len(city_objects)} India cities."))
         
-        self.stdout.write(self.style.SUCCESS("Successfully seeded all locations!"))
+        self.stdout.write(self.style.SUCCESS("Successfully seeded India locations!"))

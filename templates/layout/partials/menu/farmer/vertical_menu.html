@@ -68,6 +68,36 @@
   pointer-events: none;
   z-index: 0;
 }
+
+/* ── Collapsed Sidebar Logo & Toggle Styling ── */
+html.layout-menu-collapsed:not(.layout-menu-hover) #brand-logo-full {
+  display: none !important;
+}
+html.layout-menu-collapsed:not(.layout-menu-hover) #brand-logo-icon {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+}
+html.layout-menu-collapsed:not(.layout-menu-hover) .app-brand {
+  justify-content: center !important;
+  padding: 0.75rem 0.25rem !important;
+}
+html.layout-menu-collapsed:not(.layout-menu-hover) #menu-collapse-btn {
+  display: none !important;
+}
+html.layout-menu-collapsed.layout-menu-hover #brand-logo-full {
+  display: block !important;
+}
+html.layout-menu-collapsed.layout-menu-hover #brand-logo-icon {
+  display: none !important;
+}
+html.layout-menu-collapsed.layout-menu-hover .app-brand {
+  justify-content: space-between !important;
+  padding: 0.75rem 1rem !important;
+}
+html.layout-menu-collapsed.layout-menu-hover #menu-collapse-btn {
+  display: flex !important;
+}
 </style>
 <aside id="layout-menu" class="layout-menu menu-vertical menu bg-menu-theme"
   style="
@@ -79,7 +109,7 @@
   ">
   <!-- ── App Brand ── -->
   <div class="app-brand demo" style="display:flex; align-items:center; justify-content:space-between; padding: 0.75rem 1rem; min-height: 64px; border-bottom: 1px solid rgba(255,255,255,0.06);">
-    <a href="{% url 'farmer-dashboard' %}" class="app-brand-link" style="text-decoration:none;">
+    <a href="{% url 'farmer-dashboard' %}" class="app-brand-link" onclick="handleBrandLogoClick(event)" style="text-decoration:none; cursor:pointer;" title="AgriOT">
       <span id="brand-logo-full">
         <img src="{% static 'img/auth/agri_logo_3.png' %}" width="200" id="logo-full" style="display:block;" />
       </span>
@@ -210,12 +240,25 @@ function toggleSidebarCollapse() {
   const icon = document.getElementById('collapse-icon');
   const isCollapsed = html.classList.toggle('layout-menu-collapsed');
 
-  icon.className = isCollapsed
-    ? 'ri-menu-unfold-line'
-    : 'ri-menu-fold-line';
-  icon.style.fontSize = '18px';
+  if (icon) {
+    icon.className = isCollapsed
+      ? 'ri-menu-unfold-line'
+      : 'ri-menu-fold-line';
+    icon.style.fontSize = '18px';
+  }
 
   localStorage.setItem('menuCollapsed', isCollapsed ? '1' : '0');
+}
+
+/* ── Brand Logo Click Handler (Expand on click if collapsed) ── */
+function handleBrandLogoClick(e) {
+  if (document.documentElement.classList.contains('layout-menu-collapsed')) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    toggleSidebarCollapse();
+  }
 }
 
 /* ── Restore saved state ── */

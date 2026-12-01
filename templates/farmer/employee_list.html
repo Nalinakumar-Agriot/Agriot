@@ -48,6 +48,10 @@
     box-shadow: 0 2px 6px rgba(246, 156, 85, 0.25);
   }
 
+  .select2-container {
+    width: 100% !important;
+  }
+
   /* Daily attendance filters must remain a compact toolbar on desktop.
      Theme-level form styles otherwise make each select consume a full row. */
   .attendance-filter-row {
@@ -702,14 +706,16 @@
   background: #f1f5f9;
   border: 1px solid #e2e8f0;
   border-radius: 9999px;
-  padding: 3px;
-  gap: 2px;
+  padding: 4px;
+  gap: 3px;
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  white-space: nowrap;
+  flex-wrap: nowrap;
 }
 .att-status-pill-btn {
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   font-weight: 600;
-  padding: 5px 12px;
+  padding: 6px 12px;
   border-radius: 9999px;
   border: 1px solid transparent;
   background: transparent;
@@ -720,8 +726,13 @@
   justify-content: center;
   gap: 4px;
   line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
   user-select: none;
+}
+.att-status-pill-btn span {
+  white-space: nowrap;
 }
 .att-status-pill-btn:hover {
   background: rgba(255, 255, 255, 0.85);
@@ -745,11 +756,55 @@
   border-color: #0369a1 !important;
   box-shadow: 0 2px 6px rgba(2, 132, 199, 0.35) !important;
 }
+.att-status-pill-btn.active-w {
+  background: #7c3aed !important;
+  color: #ffffff !important;
+  border-color: #6d28d9 !important;
+  box-shadow: 0 2px 6px rgba(124, 58, 237, 0.35) !important;
+}
 .att-status-pill-btn.active-dash {
   background: #64748b !important;
   color: #ffffff !important;
   border-color: #475569 !important;
   box-shadow: 0 2px 5px rgba(100, 116, 139, 0.25) !important;
+}
+
+/* Calendar Attendance Sheet Modal Enlarged UI */
+#calendarAttendanceModal .modal-dialog {
+  max-width: 1180px !important;
+  width: 92vw !important;
+  margin: 1.75rem auto;
+}
+#calendarAttendanceModal .modal-content {
+  min-height: min(680px, 86vh);
+  display: flex;
+  flex-direction: column;
+}
+#calendarAttendanceModal #calendarAttendanceModalBody {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#calendarAttendanceModal .calendar-attendance-table-wrap {
+  flex: 1 1 auto;
+  min-height: 420px;
+  max-height: calc(86vh - 225px);
+  overflow-y: auto;
+}
+@media (max-width: 991.98px) {
+  #calendarAttendanceModal .modal-dialog {
+    max-width: 96vw !important;
+    width: 96vw !important;
+    margin: 0.5rem auto;
+  }
+  #calendarAttendanceModal .modal-content {
+    min-height: auto;
+  }
+  #calendarAttendanceModal .calendar-attendance-table-wrap {
+    min-height: 320px;
+    max-height: 60vh;
+  }
 }
 
 #attendance_list_view th.sunday-col {
@@ -916,7 +971,7 @@ function restoreActiveFarmerTab() {
 
     if (activeTab === '#daily_attendance') {
         if (typeof updateTopStats === 'function') updateTopStats();
-        setTimeout(scrollToTodayColumn, 250);
+        switchAttendanceView('calendar');
     }
 }
 
@@ -924,6 +979,12 @@ $(document).ready(function() {
     restoreActiveFarmerTab();
     if (typeof updateTopStats === 'function') {
         updateTopStats();
+    }
+
+    // Default to Calendar View for attendance
+    renderAttendanceCalendar();
+    if ($('#daily_attendance').hasClass('active') || window.location.search.indexOf('tab=daily_attendance') !== -1) {
+        switchAttendanceView('calendar');
     }
 
     // Auto-refresh when switching tabs so all calculations and data re-execute fresh from DB
@@ -1215,7 +1276,7 @@ function updateTopStats(targetDate) {
                 if (status === 'P') totalP++;
                 else if (status === 'A') totalA++;
                 else if (status === 'H') totalH++;
-                else totalUnmarked++;
+                else if (status === "-") totalUnmarked++;
             }
         });
     });
@@ -1328,6 +1389,7 @@ function renderCalendarDateModalContent(dateKey) {
                 designation: empDesig,
                 is_suspended: isSuspended,
                 is_before_joining: isBeforeJoining,
+                is_paid: $btn.attr("data-paid") === "true",
                 status: currentStatus
             });
         }
@@ -1336,6 +1398,7 @@ function renderCalendarDateModalContent(dateKey) {
     var countP = staffRows.filter(s => s.status === 'P').length;
     var countA = staffRows.filter(s => s.status === 'A').length;
     var countH = staffRows.filter(s => s.status === 'H').length;
+    var countW = staffRows.filter(s => s.status === 'W').length;
 
     function toTitleCase(str) {
         if (!str) return '';
@@ -1344,20 +1407,21 @@ function renderCalendarDateModalContent(dateKey) {
 
     if (subLabel) {
         subLabel.innerHTML = `
-            <span class="badge bg-light text-dark border px-2.5 py-1 fw-semibold d-inline-flex align-items-center">
-                <i class="ri-calendar-2-line text-primary me-1"></i>${dObj.label || dateKey}
+            <span class="badge rounded-pill fw-semibold px-2.5 py-1 d-inline-flex align-items-center shadow-xs" style="background:#F8FAFC; color:#334155; border:1px solid #CBD5E1; font-size:11.5px;">
+                <i class="ri-calendar-2-line text-primary me-1.5" style="font-size:13px;"></i>${dObj.label || dateKey}
             </span>
-            ${dObj.is_today ? '<span class="badge rounded-pill fw-semibold px-2.5 py-1" style="background:#FEF3C7; color:#92400E; border:1px solid #FCD34D;"><i class="ri-flashlight-fill text-warning me-1"></i>Today</span>' : ''}
-            ${dObj.is_sunday ? '<span class="badge rounded-pill fw-semibold px-2.5 py-1" style="background:#FEE2E2; color:#991B1B; border:1px solid #FCA5A5;"><i class="ri-sun-line text-danger me-1"></i>Sunday</span>' : ''}
-            <span class="text-secondary fw-bold">·</span>
-            <span class="text-secondary fw-semibold"><i class="ri-team-line text-muted me-1"></i>Total: <strong>${staffRows.length} Staff</strong></span>
+            ${dObj.is_today ? '<span class="badge rounded-pill fw-semibold px-2.5 py-1 shadow-xs" style="background:#FEF3C7; color:#92400E; border:1px solid #FCD34D; font-size:11.5px;"><i class="ri-flashlight-fill text-warning me-1"></i>Today</span>' : ''}
+            ${dObj.is_sunday ? '<span class="badge rounded-pill fw-semibold px-2.5 py-1 shadow-xs" style="background:#FEE2E2; color:#991B1B; border:1px solid #FCA5A5; font-size:11.5px;"><i class="ri-sun-line text-danger me-1"></i>Sunday</span>' : ''}
+            <span class="badge rounded-pill fw-semibold px-2.5 py-1 d-inline-flex align-items-center shadow-xs" style="background:#F1F5F9; color:#475569; border:1px solid #CBD5E1; font-size:11.5px;">
+                <i class="ri-team-line text-muted me-1.5" style="font-size:13px;"></i>Total: <strong class="ms-1 text-dark">${staffRows.length} Staff</strong>
+            </span>
         `;
     }
 
     if (staffRows.length === 0) {
         body.innerHTML = `
-            <div class="text-center py-5 px-3">
-                <div class="rounded-circle d-inline-flex align-items-center justify-content-center bg-light text-muted mb-2" style="width: 54px; height: 54px;">
+            <div class="text-center py-5 px-3 my-auto">
+                <div class="rounded-circle d-inline-flex align-items-center justify-content-center bg-light text-muted mb-2" style="width: 58px; height: 58px;">
                     <i class="ri-user-unfollow-line fs-2"></i>
                 </div>
                 <h6 class="fw-bold text-dark mb-1">No Staff Members Found</h6>
@@ -1368,45 +1432,50 @@ function renderCalendarDateModalContent(dateKey) {
     }
 
     var html = `
-    <div class="border-bottom d-flex flex-wrap align-items-center justify-content-between gap-3" style="background: #F8FAFC; padding: 14px 26px;">
+    <div class="border-bottom d-flex flex-wrap align-items-center justify-content-between gap-3" style="background: #F8FAFC; padding: 14px 28px !important;">
         <div class="d-flex align-items-center flex-wrap" style="gap: 10px;">
-            <div class="d-inline-flex align-items-center rounded-pill" style="background: #F0FDF4; border: 1px solid #BBF7D0; color: #15803D; padding: 6px 12px 6px 10px; gap: 8px; box-shadow: 0 1px 2px rgba(22, 163, 74, 0.08);">
+            <div class="d-inline-flex align-items-center rounded-pill" style="background: #F0FDF4; border: 1px solid #BBF7D0; color: #15803D; padding: 6px 14px 6px 12px; gap: 8px; box-shadow: 0 1px 2px rgba(22, 163, 74, 0.08);">
                 <i class="ri-checkbox-circle-fill" style="font-size: 16px; color: #16A34A; line-height: 1;"></i>
-                <span style="font-size: 12.5px; font-weight: 600; letter-spacing: -0.1px;">Present</span>
-                <span style="background: #16A34A; color: #FFFFFF; font-size: 11px; font-weight: 700; border-radius: 9999px; min-width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; line-height: 1;">${countP}</span>
+                <span style="font-size: 13px; font-weight: 600; letter-spacing: -0.1px;">Present</span>
+                <span style="background: #16A34A; color: #FFFFFF; font-size: 11.5px; font-weight: 700; border-radius: 9999px; min-width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; line-height: 1;">${countP}</span>
             </div>
-            <div class="d-inline-flex align-items-center rounded-pill" style="background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; padding: 6px 12px 6px 10px; gap: 8px; box-shadow: 0 1px 2px rgba(220, 38, 38, 0.08);">
+            <div class="d-inline-flex align-items-center rounded-pill" style="background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; padding: 6px 14px 6px 12px; gap: 8px; box-shadow: 0 1px 2px rgba(220, 38, 38, 0.08);">
                 <i class="ri-close-circle-fill" style="font-size: 16px; color: #DC2626; line-height: 1;"></i>
-                <span style="font-size: 12.5px; font-weight: 600; letter-spacing: -0.1px;">Absent</span>
-                <span style="background: #DC2626; color: #FFFFFF; font-size: 11px; font-weight: 700; border-radius: 9999px; min-width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; line-height: 1;">${countA}</span>
+                <span style="font-size: 13px; font-weight: 600; letter-spacing: -0.1px;">Absent</span>
+                <span style="background: #DC2626; color: #FFFFFF; font-size: 11.5px; font-weight: 700; border-radius: 9999px; min-width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; line-height: 1;">${countA}</span>
             </div>
-            <div class="d-inline-flex align-items-center rounded-pill" style="background: #F0F9FF; border: 1px solid #BAE6FD; color: #0369A1; padding: 6px 12px 6px 10px; gap: 8px; box-shadow: 0 1px 2px rgba(2, 132, 199, 0.08);">
+            <div class="d-inline-flex align-items-center rounded-pill" style="background: #F0F9FF; border: 1px solid #BAE6FD; color: #0369A1; padding: 6px 14px 6px 12px; gap: 8px; box-shadow: 0 1px 2px rgba(2, 132, 199, 0.08);">
                 <i class="ri-time-fill" style="font-size: 16px; color: #0284C7; line-height: 1;"></i>
-                <span style="font-size: 12.5px; font-weight: 600; letter-spacing: -0.1px;">Half Day</span>
-                <span style="background: #0284C7; color: #FFFFFF; font-size: 11px; font-weight: 700; border-radius: 9999px; min-width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; line-height: 1;">${countH}</span>
+                <span style="font-size: 13px; font-weight: 600; letter-spacing: -0.1px;">Half Day</span>
+                <span style="background: #0284C7; color: #FFFFFF; font-size: 11.5px; font-weight: 700; border-radius: 9999px; min-width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; line-height: 1;">${countH}</span>
+            </div>
+            <div class="d-inline-flex align-items-center rounded-pill" style="background: #F5F3FF; border: 1px solid #DDD6FE; color: #6D28D9; padding: 6px 14px 6px 12px; gap: 8px; box-shadow: 0 1px 2px rgba(109, 40, 217, 0.08);">
+                <i class="ri-calendar-event-fill" style="font-size: 16px; color: #7C3AED; line-height: 1;"></i>
+                <span style="font-size: 13px; font-weight: 600; letter-spacing: -0.1px;">Week Off</span>
+                <span style="background: #7C3AED; color: #FFFFFF; font-size: 11.5px; font-weight: 700; border-radius: 9999px; min-width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; line-height: 1;">${countW}</span>
             </div>
         </div>
         <div class="d-flex align-items-center flex-wrap" style="gap: 8px;">
             ${!isFuture ? `
-            <button type="button" class="btn btn-sm d-inline-flex align-items-center rounded-3 fw-bold text-white shadow-xs" style="background: #16A34A; border: 1px solid #15803D; font-size: 12px; padding: 6px 14px; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='#15803D'" onmouseout="this.style.background='#16A34A'" onclick="bulkUpdateDateAttendance('${dateKey}', 'P')">
-                <i class="ri-check-double-line" style="font-size: 14px;"></i> Mark All Present
+            <button type="button" class="btn btn-sm d-inline-flex align-items-center rounded-3 fw-bold text-white shadow-xs" style="background: #16A34A; border: 1px solid #15803D; font-size: 12.5px; padding: 6px 14px; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='#15803D'" onmouseout="this.style.background='#16A34A'" onclick="bulkUpdateDateAttendance('${dateKey}', 'P')">
+                <i class="ri-check-double-line" style="font-size: 15px;"></i> Mark All Present
             </button>
-            <button type="button" class="btn btn-sm d-inline-flex align-items-center rounded-3 fw-semibold shadow-xs" style="background: #FFF1F2; color: #DC2626; border: 1px solid #FECDD3; font-size: 12px; padding: 6px 14px; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='#FFE4E6'" onmouseout="this.style.background='#FFF1F2'" onclick="bulkUpdateDateAttendance('${dateKey}', 'A')">
-                <i class="ri-close-circle-line" style="font-size: 14px;"></i> Mark All Absent
+            <button type="button" class="btn btn-sm d-inline-flex align-items-center rounded-3 fw-semibold shadow-xs" style="background: #FFF1F2; color: #DC2626; border: 1px solid #FECDD3; font-size: 12.5px; padding: 6px 14px; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='#FFE4E6'" onmouseout="this.style.background='#FFF1F2'" onclick="bulkUpdateDateAttendance('${dateKey}', 'A')">
+                <i class="ri-close-circle-line" style="font-size: 15px;"></i> Mark All Absent
             </button>
-            <button type="button" class="btn btn-sm d-inline-flex align-items-center rounded-3 text-secondary shadow-xs" style="background: #FFFFFF; border: 1px solid #E2E8F0; font-size: 12px; padding: 6px 12px; gap: 5px; transition: all 0.2s;" onmouseover="this.style.background='#F1F5F9'" onmouseout="this.style.background='#FFFFFF'" onclick="bulkUpdateDateAttendance('${dateKey}', '-')">
-                <i class="ri-eraser-line" style="font-size: 13px;"></i> Clear All
+            <button type="button" class="btn btn-sm d-inline-flex align-items-center rounded-3 text-secondary shadow-xs" style="background: #FFFFFF; border: 1px solid #E2E8F0; font-size: 12.5px; padding: 6px 12px; gap: 5px; transition: all 0.2s;" onmouseover="this.style.background='#F1F5F9'" onmouseout="this.style.background='#FFFFFF'" onclick="bulkUpdateDateAttendance('${dateKey}', '-')">
+                <i class="ri-eraser-line" style="font-size: 14px;"></i> Clear All
             </button>
             ` : '<span class="badge bg-light text-muted border px-3 py-2 rounded-pill"><i class="ri-lock-line me-1"></i> Future Date (Locked)</span>'}
         </div>
     </div>
-    <div class="table-responsive" style="max-height: 440px; overflow-y: auto;">
-        <table class="table table-hover align-middle mb-0" style="border-collapse: separate; border-spacing: 0;">
+    <div class="table-responsive calendar-attendance-table-wrap flex-grow-1" style="min-height: 420px; max-height: calc(86vh - 225px); overflow-y: auto;">
+        <table class="table table-hover align-middle mb-0" style="border-collapse: separate; border-spacing: 0; width: 100%;">
             <thead class="sticky-top" style="background: #F8FAFC; z-index: 5;">
                 <tr style="border-bottom: 2px solid #E2E8F0;">
-                    <th class="py-3" style="padding-left: 26px; width: 40%; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; color: #64748B; text-transform: uppercase;">Employee / Crew Member</th>
-                    <th class="py-3" style="width: 28%; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; color: #64748B; text-transform: uppercase;">Role & Designation</th>
-                    <th class="text-end py-3" style="padding-right: 26px; width: 32%; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; color: #64748B; text-transform: uppercase;">Attendance Status</th>
+                    <th class="py-3.5" style="padding-left: 28px !important; width: 34%; font-size: 11.5px; font-weight: 700; letter-spacing: 0.6px; color: #64748B; text-transform: uppercase;">Employee / Crew Member</th>
+                    <th class="py-3.5" style="width: 26%; font-size: 11.5px; font-weight: 700; letter-spacing: 0.6px; color: #64748B; text-transform: uppercase;">Role & Designation</th>
+                    <th class="text-end py-3.5" style="padding-right: 28px !important; width: 40%; font-size: 11.5px; font-weight: 700; letter-spacing: 0.6px; color: #64748B; text-transform: uppercase;">Attendance Status</th>
                 </tr>
             </thead>
             <tbody>`;
@@ -1428,36 +1497,36 @@ function renderCalendarDateModalContent(dateKey) {
 
         html += `
         <tr class="${s.is_suspended || s.is_before_joining ? 'opacity-50 bg-light' : ''}" style="transition: background 0.15s ease;">
-            <td class="py-3" style="padding-left: 26px;">
+            <td class="py-3.5" style="padding-left: 28px !important;">
                 <div class="d-flex align-items-center gap-3">
                     <div class="rounded-circle d-flex align-items-center justify-content-center fw-bold shadow-xs flex-shrink-0" 
-                         style="width: 40px; height: 40px; background: ${color.bg}; color: ${color.text}; border: 1.5px solid ${color.border}; font-size: 13.5px; letter-spacing: 0.5px;">
+                         style="width: 44px; height: 44px; background: ${color.bg}; color: ${color.text}; border: 1.5px solid ${color.border}; font-size: 14px; letter-spacing: 0.5px;">
                         ${initials}
                     </div>
                     <div>
-                        <div class="fw-bold text-dark" style="font-size: 13.5px; line-height: 1.3;">${s.name}</div>
-                        <div class="d-flex align-items-center gap-1.5 mt-0.5">
-                            <span class="text-muted" style="font-size: 11px; font-family: monospace;">EMP-#${s.id}</span>
-                            ${s.is_suspended ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle px-1.5 py-0" style="font-size:9.5px;"><i class="ri-lock-2-line me-0.5"></i>Suspended</span>' : ''}
-                            ${s.is_before_joining ? '<span class="badge bg-secondary-subtle text-secondary border px-1.5 py-0" style="font-size:9.5px;">Before Joining</span>' : ''}
+                        <div class="fw-bold text-dark" style="font-size: 14px; line-height: 1.3;">${s.name}</div>
+                        <div class="d-flex align-items-center gap-1.5 mt-1">
+                            <span class="text-muted" style="font-size: 11.5px; font-family: monospace;">EMP-#${s.id}</span>
+                            ${s.is_suspended ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle px-1.5 py-0" style="font-size:10px;"><i class="ri-lock-2-line me-0.5"></i>Suspended</span>' : ''}
+                            ${s.is_before_joining ? '<span class="badge bg-secondary-subtle text-secondary border px-1.5 py-0" style="font-size:10px;">Before Joining</span>' : ''}
                         </div>
                     </div>
                 </div>
             </td>
-            <td class="py-3">
+            <td class="py-3.5">
                 <div class="d-flex flex-column gap-1 align-items-start">
-                    <span class="badge rounded-pill fw-semibold px-2.5 py-1 d-inline-flex align-items-center" style="background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; font-size: 11px;">
+                    <span class="badge rounded-pill fw-semibold px-2.5 py-1 d-inline-flex align-items-center" style="background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; font-size: 11.5px;">
                         <i class="ri-user-star-line me-1 opacity-75"></i>${roleLabel}
                     </span>
                     ${desigLabel ? `
-                    <span class="badge rounded-pill fw-semibold px-2.5 py-1 d-inline-flex align-items-center" style="background: #FFF7ED; color: #C2410C; border: 1px solid #FFEDD5; font-size: 10.5px;">
+                    <span class="badge rounded-pill fw-semibold px-2.5 py-1 d-inline-flex align-items-center" style="background: #FFF7ED; color: #C2410C; border: 1px solid #FFEDD5; font-size: 11px;">
                         <i class="ri-briefcase-line me-1 text-warning opacity-75"></i>${desigLabel}
                     </span>
                     ` : ''}
                 </div>
             </td>
-            <td class="text-end py-3" style="padding-right: 26px;">
-                ${s.is_suspended ? '<span class="badge bg-danger-subtle text-danger px-3 py-1.5 rounded-pill border border-danger-subtle fw-medium"><i class="ri-lock-2-line me-1"></i>Account Locked</span>' : (s.is_before_joining ? '<span class="badge bg-secondary-subtle text-secondary px-3 py-1.5 rounded-pill border fw-medium"><i class="ri-forbid-line me-1"></i>Before Joining Date</span>' : (isFuture ? '<span class="badge bg-light text-muted px-3 py-1.5 rounded-pill border fw-medium"><i class="ri-time-line me-1"></i>Future Date</span>' : `
+            <td class="text-end py-3.5" style="padding-right: 28px !important;">
+                ${s.is_paid ? '<span class="badge bg-light text-muted">Paid &middot; Locked</span>' : s.is_suspended ? '<span class="badge bg-danger-subtle text-danger px-3 py-1.5 rounded-pill border border-danger-subtle fw-medium"><i class="ri-lock-2-line me-1"></i>Account Locked</span>' : (s.is_before_joining ? '<span class="badge bg-secondary-subtle text-secondary px-3 py-1.5 rounded-pill border fw-medium"><i class="ri-forbid-line me-1"></i>Before Joining Date</span>' : (isFuture ? '<span class="badge bg-light text-muted px-3 py-1.5 rounded-pill border fw-medium"><i class="ri-time-line me-1"></i>Future Date</span>' : `
                 <div class="att-status-segmented-group">
                     <button type="button" class="att-status-pill-btn ${s.status === 'P' ? 'active-p' : ''}" onclick="setEmployeeAttendance(${s.id}, '${dateKey}', 'P')">
                         <i class="ri-check-line"></i><span>Present</span>
@@ -1467,6 +1536,9 @@ function renderCalendarDateModalContent(dateKey) {
                     </button>
                     <button type="button" class="att-status-pill-btn ${s.status === 'H' ? 'active-h' : ''}" onclick="setEmployeeAttendance(${s.id}, '${dateKey}', 'H')">
                         <i class="ri-time-line"></i><span>Halfday</span>
+                    </button>
+                    <button type="button" class="att-status-pill-btn ${s.status === 'W' ? 'active-w' : ''}" onclick="setEmployeeAttendance(${s.id}, '${dateKey}', 'W')">
+                        <i class="ri-calendar-line"></i><span>Week Off</span>
                     </button>
                     <button type="button" class="att-status-pill-btn ${s.status === '-' ? 'active-dash' : ''}" onclick="setEmployeeAttendance(${s.id}, '${dateKey}', '-')" title="Reset / Clear status">
                         <span>—</span>
@@ -1503,6 +1575,7 @@ function setEmployeeAttendance(empId, dateKey, status) {
                     var newClass = "btn btn-sm attendance-btn btn-light text-muted";
                     if (status === "P") newClass = "btn btn-sm attendance-btn btn-primary";
                     else if (status === "A") newClass = "btn btn-sm attendance-btn btn-danger";
+                    else if (status === "W") newClass = "btn btn-sm attendance-btn btn-secondary";
                     else if (status === "H") newClass = "btn btn-sm attendance-btn btn-info";
                     $btn.attr('class', newClass);
                 }
@@ -1553,7 +1626,8 @@ function bulkUpdateDateAttendance(dateKey, status) {
                         var newClass = "btn btn-sm attendance-btn btn-light text-muted";
                         if (status === "P") newClass = "btn btn-sm attendance-btn btn-primary";
                         else if (status === "A") newClass = "btn btn-sm attendance-btn btn-danger";
-                        else if (status === "H") newClass = "btn btn-sm attendance-btn btn-info";
+                        else if (status === "W") newClass = "btn btn-sm attendance-btn btn-secondary";
+                    else if (status === "H") newClass = "btn btn-sm attendance-btn btn-info";
                         $b.attr('class', newClass);
                     }
                 });
@@ -1675,7 +1749,9 @@ function scrollToTodayColumn() {
 }
 
 function switchAttendanceView(view) {
-    if (view === 'list') {
+    var v = view || localStorage.getItem('attendance_view_mode') || 'calendar';
+    localStorage.setItem('attendance_view_mode', v);
+    if (v === 'list') {
         $('#attendance_list_view').removeClass('d-none');
         $('#attendance_calendar_view').addClass('d-none');
         $('#attendance_view_list_btn').addClass('btn-primary active').removeClass('btn-outline-primary');
@@ -1696,8 +1772,8 @@ function renderAttendanceCalendar() {
     $('#attendance_list_view .attendance-btn').each(function () {
         var date = $(this).data('date');
         var status = $(this).text().trim();
-        if (!date || (status !== 'P' && status !== 'A' && status !== 'H')) return;
-        if (!countsByDate[date]) countsByDate[date] = { P: 0, A: 0, H: 0 };
+        if (!date || (status !== 'P' && status !== 'A' && status !== 'H' && status !== 'W')) return;
+        if (!countsByDate[date]) countsByDate[date] = { P: 0, A: 0, H: 0, W: 0 };
         countsByDate[date][status]++;
     });
 
@@ -1728,7 +1804,7 @@ function renderAttendanceCalendar() {
     for (var day = 1; day <= daysInMonth; day++) {
         var isSunday = new Date(year, month, day).getDay() === 0;
         var dateKey = year + '-' + String(month + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
-        var c = countsByDate[dateKey] || { P: 0, A: 0, H: 0 };
+        var c = countsByDate[dateKey] || { P: 0, A: 0, H: 0, W: 0 };
         var isSelected = (dateKey === window.currentAttendanceDate);
         var isToday = (dateKey === '{{ today_str }}');
 
@@ -1738,6 +1814,9 @@ function renderAttendanceCalendar() {
         }
         if (c.A > 0) {
             countChips += '<span class="cal-count-a" title="' + c.A + ' Absent"><i class="ri-close-circle-fill"></i> A: <strong>' + c.A + '</strong></span>';
+        }
+        if (c.W > 0) {
+            countChips += '<span class="badge bg-label-secondary" title="Week Off">W: <strong>' + c.W + '</strong></span>';
         }
         if (c.H > 0) {
             countChips += '<span class="cal-count-h" title="' + c.H + ' Half Day"><i class="ri-time-fill"></i> H: <strong>' + c.H + '</strong></span>';
@@ -1787,6 +1866,9 @@ $(document).ready(function () {
         } else if (state === "A") {
             newState = "H";
             newClass = "btn btn-sm attendance-btn btn-info";
+        } else if (state === "H") {
+            newState = "W";
+            newClass = "btn btn-sm attendance-btn btn-secondary";
         }
 
         var button = this;
@@ -1972,10 +2054,161 @@ $(document).ready(function () {
 <script>
   // Dynamic permissions visibility toggling
   let currentQuickDesigTarget = 'add';
+  window.loadEmployeeQuickMasterList = function(itemType, containerId, countBadgeId, mode) {
+      var container = document.getElementById(containerId);
+      var badge = countBadgeId ? document.getElementById(countBadgeId) : null;
+      if (!container) return;
+
+      if (badge) badge.textContent = 'Loading…';
+      container.innerHTML = '<div class="text-center text-muted small py-2"><span class="spinner-border spinner-border-sm me-1"></span> Loading...</div>';
+
+      fetch("/farmer/quick_list_master_items/?item_type=" + encodeURIComponent(itemType), {
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          cache: 'no-store'
+      })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+          if (data.success && Array.isArray(data.items)) {
+              if (window.quickMasterItemsCache) {
+                  window.quickMasterItemsCache[itemType] = data.items;
+              }
+              if (badge) {
+                  badge.textContent = data.items.length + ' ' + (data.items.length === 1 ? 'Item' : 'Items');
+              }
+              if (data.items.length === 0) {
+                  container.innerHTML = '<div class="text-center text-muted small py-2 fst-italic">No existing options added yet</div>';
+                  return;
+              }
+              var listWrap = document.createElement('div');
+              listWrap.className = 'd-flex flex-column gap-1';
+              data.items.forEach(function(item) {
+                  var row = document.createElement('div');
+                  row.className = 'd-flex align-items-center justify-content-between gap-2 py-1 px-2 bg-white rounded border small';
+                  row.style.cursor = 'pointer';
+                  row.title = 'Click to select "' + item.name + '"';
+
+                  var label = document.createElement('div');
+                  label.className = 'text-truncate fw-medium text-dark flex-grow-1';
+                  label.textContent = item.name;
+
+                  row.addEventListener('click', function() {
+                      if (mode === 'designation') {
+                          ['#add_designation', '#edit_designation'].forEach(function(sel) {
+                              var $s = $(sel);
+                              if ($s.length && !$s.find('option[value="' + item.id + '"]').length) {
+                                  $s.append($('<option>', { value: item.id, text: item.name }));
+                              }
+                          });
+                          var targetSel = currentQuickDesigTarget === 'edit' ? '#edit_designation' : '#add_designation';
+                          $(targetSel).val(String(item.id)).trigger('change');
+                          window.closeQuickDesignationModal();
+                      } else {
+                          ['#add_doctype', '#edit_doctype'].forEach(function(sel) {
+                              var $s = $(sel);
+                              if ($s.length) {
+                                  var exists = false;
+                                  $s.find('option').each(function() {
+                                      if ($(this).val().toLowerCase() === item.name.toLowerCase()) exists = true;
+                                  });
+                                  if (!exists) {
+                                      $s.append($('<option>', { value: item.name, text: item.name }));
+                                  }
+                              }
+                          });
+                          var targetSel = currentQuickDocTypeTarget === 'edit' ? '#edit_doctype' : '#add_doctype';
+                          $(targetSel).val(item.name).trigger('change');
+                          window.closeQuickDocTypeModal();
+                      }
+                  });
+
+                  var delBtn = document.createElement('button');
+                  delBtn.type = 'button';
+                  delBtn.className = 'btn btn-sm btn-outline-danger p-0 px-1 rounded d-inline-flex align-items-center justify-content-center flex-shrink-0';
+                  delBtn.style.height = '24px';
+                  delBtn.style.width = '24px';
+                  delBtn.title = 'Delete ' + item.name;
+                  delBtn.setAttribute('aria-label', delBtn.title);
+                  delBtn.innerHTML = '<i class="ri-delete-bin-line" style="font-size: 12px;" aria-hidden="true"></i>';
+                  delBtn.addEventListener('click', function(ev) {
+                      ev.stopPropagation();
+                      window.deleteEmployeeQuickMasterItem(itemType, item.id, item.name, containerId, countBadgeId, mode);
+                  });
+
+                  row.append(label, delBtn);
+                  listWrap.appendChild(row);
+              });
+              container.replaceChildren(listWrap);
+          } else {
+              if (badge) badge.textContent = 'Unavailable';
+              container.innerHTML = '<div class="text-center text-danger small py-1">Failed to load items</div>';
+          }
+      })
+      .catch(function() {
+          if (badge) badge.textContent = 'Unavailable';
+          container.innerHTML = '<div class="text-center text-muted small py-1">Error loading items</div>';
+      });
+  };
+
+  window.deleteEmployeeQuickMasterItem = function(itemType, itemId, itemName, containerId, countBadgeId, mode) {
+      var itemLabel = mode === 'designation' ? 'Designation' : 'Document Type';
+      var confirmPromise = typeof window.confirmQuickDelete === 'function'
+          ? window.confirmQuickDelete(itemName, itemLabel)
+          : Promise.resolve(confirm('Are you sure you want to delete "' + itemName + '"?'));
+
+      Promise.resolve(confirmPromise).then(function(confirmed) {
+          if (!confirmed) return;
+          var formData = new FormData();
+          formData.append('item_type', itemType);
+          formData.append('item_id', itemId);
+          formData.append('csrfmiddlewaretoken', '{{ csrf_token }}');
+
+          fetch("/farmer/quick_delete_master_item/", {
+              method: 'POST',
+              body: formData,
+              headers: { 'X-Requested-With': 'XMLHttpRequest' }
+          })
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+              if (data.success) {
+                  var selectors = mode === 'designation' ? ['#add_designation', '#edit_designation'] : ['#add_doctype', '#edit_doctype'];
+                  selectors.forEach(function(sel) {
+                      var $s = $(sel);
+                      if ($s.length) {
+                          $s.find('option').each(function() {
+                              var val = $(this).val();
+                              var txt = ($(this).text() || '').trim().toLowerCase();
+                              if ((mode === 'designation' && String(val) === String(itemId)) || txt === (itemName || '').trim().toLowerCase()) {
+                                  if ($s.val() == val) $s.val('');
+                                  $(this).remove();
+                              }
+                          });
+                          $s.trigger('change');
+                      }
+                  });
+                  if (window.quickMasterItemsCache && window.quickMasterItemsCache[itemType]) {
+                      delete window.quickMasterItemsCache[itemType];
+                  }
+                  showAppToast('Deleted "' + itemName + '" successfully!', 'success');
+                  window.loadEmployeeQuickMasterList(itemType, containerId, countBadgeId, mode);
+              } else {
+                  if (typeof window.showQuickDeleteError === 'function') {
+                      window.showQuickDeleteError(data.error || 'Cannot delete this item.');
+                  } else {
+                      showAppToast(data.error || 'Failed to delete item', 'error');
+                  }
+              }
+          })
+          .catch(function() {
+              showAppToast('Network error while deleting item.', 'error');
+          });
+      });
+  };
+
   window.openQuickDesignationModal = function(target) {
       currentQuickDesigTarget = target || 'add';
       $('#quick_designation_name').val('');
       $('#quick_designation_desc').val('');
+      window.loadEmployeeQuickMasterList('designation', 'quick_designation_items_list', 'quick_designation_count_badge', 'designation');
       var modalEl = document.getElementById('quick_add_designation_modal');
       if (modalEl) {
           var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
@@ -2029,6 +2262,9 @@ $(document).ready(function () {
       $('#add_sal_freq').val('').trigger('change');
       $('#add_doctype').val('').trigger('change');
       $('#add_status').val('0').trigger('change');
+      $('#addRoleManagerCheck').prop('checked', false);
+      $('#add_reporting_manager').val('{% if is_acting_as_manager and active_manager %}{{ active_manager.id }}{% else %}none{% endif %}').trigger('change');
+      toggleAddPermissions();
       if (typeof clearAddProfileImage === 'function') clearAddProfileImage();
       if (typeof clearAddDocFile === 'function') clearAddDocFile();
   });
@@ -2038,6 +2274,7 @@ $(document).ready(function () {
       currentQuickDocTypeTarget = target || 'add';
       $('#quick_doc_type_name').val('');
       $('#quick_doc_type_desc').val('');
+      window.loadEmployeeQuickMasterList('doc_type', 'quick_doc_type_items_list', 'quick_doc_type_count_badge', 'doc_type');
       var modalEl = document.getElementById('quick_add_doc_type_modal');
       if (modalEl) {
           var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
@@ -2183,24 +2420,88 @@ $(document).ready(function () {
       });
   };
 
+  window.managerLimitReached = {% if manager_limit_reached %}true{% else %}false{% endif %};
+  window.maxAllowedManagers = {{ max_managers|default:"'unlimited'" }};
+
+  function checkManagerLimitPrompt(checkboxEl) {
+      if (window.managerLimitReached && checkboxEl && checkboxEl.checked) {
+          checkboxEl.checked = false;
+          var redirUrl = '/farmer/profile/?tab=subscription';
+          if (typeof Swal !== 'undefined') {
+              Swal.fire({
+                  icon: 'warning',
+                  iconColor: '#f59e0b',
+                  title: 'Manager Limit Reached',
+                  text: 'Your current package allows a maximum of ' + window.maxAllowedManagers + ' User Manager(s). Please upgrade your subscription plan to add more managers.',
+                  showCancelButton: true,
+                  confirmButtonText: '<i class="ri-arrow-up-circle-line me-1"></i> Upgrade Plan',
+                  confirmButtonColor: '#f1732a',
+                  cancelButtonText: 'Cancel',
+                  customClass: {
+                      popup: 'compact-swal-modal shadow-lg rounded-4 p-4',
+                      confirmButton: 'btn btn-primary btn-sm px-3 py-2 fw-bold shadow-sm',
+                      cancelButton: 'btn btn-secondary btn-sm px-3 py-2 fw-semibold shadow-sm'
+                  },
+                  buttonsStyling: false
+              }).then(function(result) {
+                  if (result.isConfirmed) {
+                      window.location.href = redirUrl;
+                  }
+              });
+          } else {
+              showAppToast('Manager limit reached (' + window.maxAllowedManagers + '). Please upgrade your plan.', 'error');
+              setTimeout(function() { window.location.href = redirUrl; }, 1500);
+          }
+          return false;
+      }
+      return true;
+  }
+
   function toggleAddPermissions() {
       if ($('#addRoleManagerCheck').is(':checked')) {
+          if (!checkManagerLimitPrompt(document.getElementById('addRoleManagerCheck'))) {
+              $('#add_permissions_wrapper').slideUp();
+              $('#add_under_manager_wrapper').slideDown();
+              return;
+          }
           $('#add_permissions_wrapper').slideDown();
+          $('#add_under_manager_wrapper').slideUp();
+          $('#add_reporting_manager').val('').trigger('change');
       } else {
           $('#add_permissions_wrapper').slideUp();
+          $('#add_under_manager_wrapper').slideDown();
       }
   }
 
   function toggleEditPermissions() {
       if ($('#editRoleManagerCheck').is(':checked')) {
+          var wasActiveManager = ($('#editStaffForm').data('was-active-manager') === true);
+          if (!wasActiveManager && !checkManagerLimitPrompt(document.getElementById('editRoleManagerCheck'))) {
+              $('#edit_permissions_wrapper').slideUp();
+              $('#edit_under_manager_wrapper').slideDown();
+              return;
+          }
           $('#edit_permissions_wrapper').slideDown();
+          $('#edit_under_manager_wrapper').slideUp();
+          $('#edit_reporting_manager').val('').trigger('change');
       } else {
           $('#edit_permissions_wrapper').slideUp();
+          $('#edit_under_manager_wrapper').slideDown();
       }
   }
 
   $('#addRoleManagerCheck').on('change', toggleAddPermissions);
   $('#editRoleManagerCheck').on('change', toggleEditPermissions);
+
+  $('#edit_status').on('change', function() {
+      if ($(this).val() === '0' && $('#editRoleManagerCheck').is(':checked')) {
+          var wasActiveManager = ($('#editStaffForm').data('was-active-manager') === true);
+          if (!wasActiveManager && window.managerLimitReached) {
+              $(this).val('1').trigger('change.select2');
+              checkManagerLimitPrompt(document.getElementById('editRoleManagerCheck'));
+          }
+      }
+  });
 
   // All Modules permission toggle handlers
   $('#add_perm_all').on('change', function() {
@@ -2214,6 +2515,15 @@ $(document).ready(function () {
   });
 
   // AJAX CRUD Staff
+  function showStaffAjaxError(xhr, fallbackMsg) {
+      var res = xhr && xhr.responseJSON ? xhr.responseJSON : null;
+      var msg = (res && (res.error || res.message)) ? (res.error || res.message) : fallbackMsg;
+      showAppToast(msg, "error");
+      if (res && res.redirect_url) {
+          setTimeout(function() { window.location.href = res.redirect_url; }, 1500);
+      }
+  }
+
   $('#addStaffForm').on('submit', function(e) {
       e.preventDefault();
       var formData = new FormData();
@@ -2230,7 +2540,11 @@ $(document).ready(function () {
           formData.append('profile_image', $('#add_profile_image')[0].files[0]);
       }
       formData.append('status', $('#add_status').val());
-      formData.append('is_manager', $('#addRoleManagerCheck').is(':checked'));
+      var addIsManager = $('#addRoleManagerCheck').is(':checked');
+      formData.append('is_manager', addIsManager);
+      var addRepMgr = $('#add_reporting_manager').val();
+      if (addRepMgr === 'none') addRepMgr = '';
+      formData.append('reporting_manager', addIsManager ? '' : (addRepMgr || ''));
       formData.append('designation', $('#add_designation').val());
       formData.append('salary_frequency', $('#add_sal_freq').val());
       formData.append('salary', $('#add_salary').val());
@@ -2265,6 +2579,33 @@ $(document).ready(function () {
                   if (closeBtn) closeBtn.click();
                   showAppToast(res.message || "User added successfully", "success");
                   setTimeout(() => location.reload(), 1500);
+              } else if (res.limit_reached || res.redirect_url) {
+                  var redirUrl = res.redirect_url || '/farmer/profile/?tab=subscription';
+                  if (typeof Swal !== 'undefined') {
+                      Swal.fire({
+                          icon: 'warning',
+                          iconColor: '#f59e0b',
+                          title: 'Plan Limit Reached',
+                          text: res.error || 'Your subscription package manager limit has been reached.',
+                          showCancelButton: true,
+                          confirmButtonText: '<i class="ri-arrow-up-circle-line me-1"></i> Upgrade Plan',
+                          confirmButtonColor: '#f1732a',
+                          cancelButtonText: 'Cancel',
+                          customClass: {
+                              popup: 'compact-swal-modal shadow-lg rounded-4 p-4',
+                              confirmButton: 'btn btn-primary btn-sm px-3 py-2 fw-bold shadow-sm',
+                              cancelButton: 'btn btn-secondary btn-sm px-3 py-2 fw-semibold shadow-sm'
+                          },
+                          buttonsStyling: false
+                      }).then(function(result) {
+                          if (result.isConfirmed) {
+                              window.location.href = redirUrl;
+                          }
+                      });
+                  } else {
+                      showAppToast(res.error, "error");
+                      setTimeout(function() { window.location.href = redirUrl; }, 1500);
+                  }
               } else {
                   showAppToast(res.error || "Failed to add user", "error");
                   if (res.error && res.error.toLowerCase().includes('mobile')) {
@@ -2272,6 +2613,9 @@ $(document).ready(function () {
                       $('#add_mobile_feedback').html('<i class="ri-error-warning-line me-1"></i>' + res.error).removeClass('d-none');
                   }
               }
+          },
+          error: function(xhr) {
+              showStaffAjaxError(xhr, "Failed to add user");
           }
       });
   });
@@ -2325,6 +2669,7 @@ $(document).ready(function () {
       var doctype = $(this).attr('data-doctype');
       var status = $(this).attr('data-status');
       var ismanager = $(this).attr('data-ismanager');
+      var reportingManagerId = $(this).attr('data-reporting-manager') || '';
       var username = $(this).attr('data-username');
       var permsRaw = $(this).attr('data-permissions');
       var profileImg = $(this).attr('data-profile-image');
@@ -2386,7 +2731,17 @@ $(document).ready(function () {
       $('#edit_status').val(status).trigger('change');
       
       var isManagerBool = (ismanager === 'true' || ismanager === 'True' || ismanager === '1');
+      var wasActiveManager = (isManagerBool && status === '0');
+      $('#editStaffForm').data('was-manager', isManagerBool);
+      $('#editStaffForm').data('was-active-manager', wasActiveManager);
       $('#editRoleManagerCheck').prop('checked', isManagerBool);
+
+      $('#edit_reporting_manager option').prop('disabled', false);
+      if (id) {
+          $('#edit_reporting_manager option[value="' + id + '"]').prop('disabled', true);
+      }
+      var selRepMgr = (isManagerBool || !reportingManagerId) ? 'none' : reportingManagerId;
+      $('#edit_reporting_manager').val(selRepMgr).trigger('change');
 
       $('#edit_sal_freq').val(salaryfreq || "").trigger('change');
       $('#edit_salary').val(salary || "");
@@ -2418,6 +2773,15 @@ $(document).ready(function () {
 
   $('#editStaffForm').on('submit', function(e) {
       e.preventDefault();
+
+      var editIsManager = $('#editRoleManagerCheck').is(':checked');
+      var editStatus = $('#edit_status').val();
+      var wasActiveManager = ($('#editStaffForm').data('was-active-manager') === true);
+      if (editIsManager && editStatus === '0' && window.managerLimitReached && !wasActiveManager) {
+          checkManagerLimitPrompt(document.getElementById('editRoleManagerCheck'));
+          return false;
+      }
+
       var formData = new FormData();
       formData.append('staff_id', $('#edit_staff_id').val());
       formData.append('name', $('#edit_name').val());
@@ -2435,7 +2799,11 @@ $(document).ready(function () {
       }
       formData.append('remove_profile_image', removeEditProfileImageFlag ? 'true' : 'false');
       formData.append('status', $('#edit_status').val());
-      formData.append('is_manager', $('#editRoleManagerCheck').is(':checked'));
+      var editIsManager = $('#editRoleManagerCheck').is(':checked');
+      formData.append('is_manager', editIsManager);
+      var editRepMgr = $('#edit_reporting_manager').val();
+      if (editRepMgr === 'none') editRepMgr = '';
+      formData.append('reporting_manager', editIsManager ? '' : (editRepMgr || ''));
       formData.append('designation', $('#edit_designation').val());
       formData.append('salary_frequency', $('#edit_sal_freq').val());
       formData.append('salary', $('#edit_salary').val());
@@ -2470,6 +2838,33 @@ $(document).ready(function () {
                   if (closeBtn) closeBtn.click();
                   showAppToast(res.message || "User updated successfully", "success");
                   setTimeout(() => location.reload(), 1500);
+              } else if (res.limit_reached || res.redirect_url) {
+                  var redirUrl = res.redirect_url || '/farmer/profile/?tab=subscription';
+                  if (typeof Swal !== 'undefined') {
+                      Swal.fire({
+                          icon: 'warning',
+                          iconColor: '#f59e0b',
+                          title: 'Plan Limit Reached',
+                          text: res.error || 'Your subscription package manager limit has been reached.',
+                          showCancelButton: true,
+                          confirmButtonText: '<i class="ri-arrow-up-circle-line me-1"></i> Upgrade Plan',
+                          confirmButtonColor: '#f1732a',
+                          cancelButtonText: 'Cancel',
+                          customClass: {
+                              popup: 'compact-swal-modal shadow-lg rounded-4 p-4',
+                              confirmButton: 'btn btn-primary btn-sm px-3 py-2 fw-bold shadow-sm',
+                              cancelButton: 'btn btn-secondary btn-sm px-3 py-2 fw-semibold shadow-sm'
+                          },
+                          buttonsStyling: false
+                      }).then(function(result) {
+                          if (result.isConfirmed) {
+                              window.location.href = redirUrl;
+                          }
+                      });
+                  } else {
+                      showAppToast(res.error, "error");
+                      setTimeout(function() { window.location.href = redirUrl; }, 1500);
+                  }
               } else {
                   showAppToast(res.error || "Failed to update user", "error");
                   if (res.error && res.error.toLowerCase().includes('mobile')) {
@@ -2477,14 +2872,11 @@ $(document).ready(function () {
                       $('#edit_mobile_feedback').html('<i class="ri-error-warning-line me-1"></i>' + res.error).removeClass('d-none');
                   }
               }
+          },
+          error: function(xhr) {
+              showStaffAjaxError(xhr, "Failed to update user");
           }
       });
-  });
-
-  let deleteStaffId = null;
-  $(document).on('click', '.delete-btn', function() {
-      deleteStaffId = $(this).attr('data-id');
-      $('#deleteFarmerName').text($(this).attr('data-name'));
   });
 
   $(document).on('click', '.view-btn', function() {
@@ -2720,26 +3112,40 @@ $(document).ready(function () {
 
 
 
-  $('#confirmDeleteBtn').on('click', function() {
-      if(deleteStaffId) {
-          $.ajax({
-              url: "{% url 'delete_staff_api' %}",
-              method: "POST",
-              data: {
-                  'staff_id': deleteStaffId,
-                  'csrfmiddlewaretoken': '{{ csrf_token }}'
-              },
-              success: function(res) {
-                  if (res.success) {
-                      let closeBtn = document.querySelector('#delete_labour .btn-close');
-                      if (closeBtn) closeBtn.click();
-                      showAppToast("User deleted successfully", "error");
-                      setTimeout(() => location.reload(), 1500);
-                  } else {
-                      showAppToast(res.error || "Failed to delete user", "error");
-                  }
-              }
+  $(document).on('click', '.staff-status-action', async function() {
+      const button = this;
+      if (button.disabled) return;
+      button.disabled = true;
+      const activating = button.dataset.nextStatus === '0';
+      const action = activating ? 'Activate' : 'Deactivate';
+      let saved = false;
+      try {
+          const confirmation = await Swal.fire({
+              title: action + ' staff member?',
+              text: action + ' ' + button.dataset.name + '?',
+              icon: activating ? 'question' : 'warning',
+              showCancelButton: true,
+              confirmButtonText: action,
+              focusCancel: true,
           });
+          if (!confirmation.isConfirmed) return;
+          const response = await fetch("{% url 'update_employee_status' %}", {
+              method: 'POST',
+              headers: { 'X-CSRFToken': '{{ csrf_token }}', 'X-Requested-With': 'XMLHttpRequest' },
+              body: new URLSearchParams({ staff_id: button.dataset.staffId, status: button.dataset.nextStatus }),
+          });
+          const result = await response.json();
+          if (!response.ok || !result.success) {
+              showAppToast(result.error || 'Unable to change staff status.', 'error');
+              return;
+          }
+          saved = true;
+          showAppToast('Staff member is now ' + result.status.toLowerCase() + '.', 'success');
+          setTimeout(() => window.location.reload(), 500);
+      } catch (error) {
+          showAppToast('Unable to change staff status.', 'error');
+      } finally {
+          if (!saved) button.disabled = false;
       }
   });
 document.addEventListener("DOMContentLoaded", function () {
@@ -2797,22 +3203,18 @@ function openBulkDisburseModal() {
 
   checked.forEach(function (cb) {
     var row = cb.closest('.payroll-row');
-    var rateInput = row ? row.querySelector('.row-rate-input') : null;
-    var advInput = row ? row.querySelector('.row-adv-input') : null;
+    var incCheck = row ? row.querySelector('.row-inc-check') : null;
     var incInput = row ? row.querySelector('.row-inc-input') : null;
-    var freqSelect = row ? row.querySelector('.row-freq-select') : null;
 
     var empId = cb.dataset.id;
     var name = cb.dataset.name;
-    var role = cb.dataset.role || (row && row.querySelector('.text-muted') ? row.querySelector('.text-muted').innerText.split('•')[0].replace('Role:', '').trim() : '');
+    var role = cb.dataset.role || '';
     var present = parseFloat(cb.dataset.present) || 0;
-    var advance = advInput ? (parseFloat(advInput.value) || 0) : (parseFloat(cb.dataset.advance) || 0);
-    var rate = rateInput ? (parseFloat(rateInput.value) || 0) : (parseFloat(cb.dataset.rate) || 0);
-    var inc = incInput ? (parseFloat(incInput.value) || 0) : 0;
-    var freq = freqSelect ? freqSelect.value : (cb.dataset.frequency || 'Daily');
-
-    var dailyRate = (typeof getDailyRate === 'function') ? getDailyRate(rate, freq) : (freq === 'Monthly' ? rate / 30.0 : (freq === 'Weekly' ? rate / 6.0 : rate));
-    var gross = dailyRate * present;
+    var advance = parseFloat(cb.dataset.advance) || 0;
+    var rate = parseFloat(cb.dataset.rate) || 0;
+    var inc = (incCheck && incCheck.checked && incInput) ? (parseFloat(incInput.value) || 0) : 0;
+    var dailyRate = rate;
+    var gross = Number(cb.dataset.gross);
     var net = Math.max(0, gross - advance + inc);
     totalAmount += net;
 
@@ -2864,7 +3266,10 @@ function openBulkDisburseModal() {
 function submitBulkDisburse() {
   if (bulkQueue.length === 0) return;
 
-  var method = document.querySelector('input[name="bulk_pay"]:checked').value;
+  var method = document.getElementById('bulk_payment_method').value;
+          const dateInput = document.getElementById('bulk_payment_date');
+          if (!dateInput.reportValidity()) return;
+          const paymentDate = dateInput.value;
   var submitBtn = document.getElementById('bulk_disburse_submit_btn');
   submitBtn.disabled = true;
   submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Processing...';
@@ -2879,7 +3284,7 @@ function submitBulkDisburse() {
       if (closeBtn) closeBtn.click();
 
       if (failed.length === 0) {
-        showAppToast(completed + " payroll(s) disbursed successfully", "success", 1500);
+        showAppToast(completed + " payroll(s) paid successfully", "success", 1500);
       } else {
         showAppToast(completed + " succeeded, " + failed.length + " failed: " + failed.join(', '), "error");
       }
@@ -2899,7 +3304,10 @@ function submitBulkDisburse() {
         'method': method,
         'net_pay': item.net_pay,
         'gross': item.gross,
-        'present': item.present
+        'present': item.present,
+        'payment_date': paymentDate,
+        'from_date': '{{ payroll_from_date }}',
+        'to_date': '{{ payroll_to_date }}'
       },
       success: function (res) {
         if (res.success) {
@@ -2957,9 +3365,12 @@ function submitBulkDisburse() {
                 {% trans "Employee " %}
             </h4>
         </div>
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-outline-primary" data-bs-toggle="offcanvas" data-bs-target="#allPayments" aria-controls="allPayments">Payment History</button>
         <a href="#" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#add_staff_modal">
             <i class="ri-add-line"></i> Add Staff member
         </a>
+        </div>
     </div>
 </div>
 <div class="tab-content p-0">
@@ -2989,7 +3400,7 @@ function submitBulkDisburse() {
             </div>
             <div>
               <span class="text-uppercase small fw-bold text-primary" style="font-size:10px; letter-spacing:1px;">
-                Active Online
+                Active Staff
               </span>
               <div class="fs-4 fw-bold">{{ active_staff }}</div>
             </div>
@@ -3004,7 +3415,7 @@ function submitBulkDisburse() {
             </div>
             <div>
               <span class="text-uppercase small fw-bold text-danger" style="font-size:10px; letter-spacing:1px;">
-                Suspended
+                Inactive Staff
               </span>
               <div class="fs-4 fw-bold">{{ suspended_staff }}</div>
             </div>
@@ -3019,9 +3430,19 @@ function submitBulkDisburse() {
             </div>
             <div>
               <span class="text-uppercase small fw-bold text-info" style="font-size:10px; letter-spacing:1px;">
-                Administrators
+                Users
               </span>
-              <div class="fs-4 fw-bold">{{ admins_staff }}</div>
+              <div class="fs-4 fw-bold d-flex align-items-baseline gap-1">
+                <span>{{ active_managers_count|default:admins_staff }}</span>
+                {% if max_managers %}
+                  <span class="fs-7 text-muted fw-normal">/ {{ max_managers }} Limit</span>
+                  {% if manager_limit_reached %}
+                    <span class="badge bg-warning-subtle text-warning border border-warning px-1.5 py-0.5 ms-1" style="font-size: 10px;">Limit Reached</span>
+                  {% endif %}
+                {% else %}
+                  <span class="fs-7 text-muted fw-normal">/ ∞</span>
+                {% endif %}
+              </div>
             </div>
           </div>
         </div>
@@ -3077,7 +3498,7 @@ function submitBulkDisburse() {
                             <th>Mobile No</th>
                             <th>Role</th>
                             <th>Designation</th>
-                            <th>Permission Scope</th>
+                            <th>Document</th>
                             <th>Status</th>
                             <th class="text-end">Actions</th>
                         </tr>
@@ -3108,7 +3529,12 @@ function submitBulkDisburse() {
                             {% if staff.is_role_manager %}
                             <label class="badge rounded ms-2" style="background: #ebe3f1; color: #5d0a72; border:1px solid #63085e;">Role Manager</label>
                             {% else %}
-                            <label class="badge bg-label-primary border border-primary rounded ms-2">{{ staff.role }}</label>
+                            <div class="d-flex flex-column align-items-start gap-1">
+                              <label class="badge bg-label-primary border border-primary rounded ms-2">{{ staff.role }}</label>
+                              {% if staff.reporting_manager %}
+                              <small class="text-muted ms-2" style="font-size: 11px;"><i class="ri-user-star-line text-warning me-1"></i>Under: <strong class="text-dark">{{ staff.reporting_manager.name }}</strong></small>
+                              {% endif %}
+                            </div>
                             {% endif %}
                             </td>
                             <td>
@@ -3129,7 +3555,7 @@ function submitBulkDisburse() {
                               {% if staff.status == "0" %}
                                 <span class="badge bg-label-primary text-primary rounded-3">Active</span>
                               {% else %}
-                                <span class="badge bg-label-danger text-danger rounded-3">Suspended</span>
+                                <span class="badge bg-label-danger text-danger rounded-3">Inactive</span>
                               {% endif %}
                             </td>
                             <td class="text-end">
@@ -3146,7 +3572,7 @@ function submitBulkDisburse() {
                                     data-name="{{ staff.name }}"
                                     data-mobile="{{ staff.mobile_number }}"
                                     data-role="{% if staff.is_role_manager %}Role Manager{% else %}{{ staff.role }}{% endif %}"
-                                    data-status="{% if staff.status == '0' %}Active{% else %}Suspended{% endif %}"
+                                    data-status="{% if staff.status == '0' %}Active{% else %}Inactive{% endif %}"
                                     data-gender="{{ staff.gender|default:'Not Specified' }}"
                                     data-doctype="{{ staff.document_type|default:'No Document' }}"
                                     data-doj="{{ staff.date_of_joining|date:'d M, Y'|default:'Not Specified' }}"
@@ -3157,6 +3583,7 @@ function submitBulkDisburse() {
                                     data-salary="{{ staff.salary|default:'' }}"
                                     data-address="{{ staff.address|default:'' }}"
                                     data-designation="{{ staff.designation.name|default:'Not Assigned' }}"
+                                    data-reporting-manager-name="{% if staff.reporting_manager %}{{ staff.reporting_manager.name }}{% else %}{% endif %}"
                                     data-bs-toggle="offcanvas" data-bs-target="#view_staff_offcanvas"><i class="ri-eye-line"></i></button>
                                 <button class="btn btn-sm btn-outline-secondary edit-btn" 
                                     data-id="{{ staff.id }}"
@@ -3168,6 +3595,7 @@ function submitBulkDisburse() {
                                     data-doctype="{{ staff.document_type }}"
                                     data-status="{{ staff.status }}"
                                     data-ismanager="{{ staff.is_role_manager|yesno:'true,false' }}"
+                                    data-reporting-manager="{{ staff.reporting_manager_id|default:'' }}"
                                     data-username="{% if staff.user %}{{ staff.user.username }}{% else %}{{ staff.mobile_number }}{% endif %}"
                                     data-permissions="{{ staff.permissions_json }}"
                                     data-docurl="{% if staff.document_file %}{{ staff.document_file.url }}{% else %}{% endif %}"
@@ -3177,13 +3605,14 @@ function submitBulkDisburse() {
                                     data-address="{{ staff.address|default:'' }}"
                                     data-designation="{{ staff.designation.id|default:'' }}"
                                     data-bs-toggle="modal" data-bs-target="#edit_staff_modal"><i class="ri-pencil-line"></i></button>
-                                <button class="btn btn-sm btn-outline-danger delete-btn"
-                                        data-id="{{ staff.id }}"
-                                        data-name="{{ staff.name }}"
-                                        data-bs-toggle="modal"
-                                        data-bs-target="#delete_staff_modal">
-                                    <i class="ri-delete-bin-7-line"></i>
+                                {% if not is_acting_as_manager or staff.reporting_manager_id == active_manager.id and not staff.is_role_manager and staff.role|lower != 'manager' %}
+                                <button type="button"
+                                        class="btn btn-sm staff-status-action {% if staff.status == '0' %}btn-outline-secondary{% else %}btn-outline-success{% endif %}"
+                                        data-staff-id="{{ staff.id }}" data-name="{{ staff.name }}"
+                                        data-next-status="{% if staff.status == '0' %}1{% else %}0{% endif %}">
+                                    {% if staff.status == '0' %}Deactivate{% else %}Activate{% endif %}
                                 </button>
+                                {% endif %}
                             </td>
 
                         </tr>
@@ -3348,10 +3777,10 @@ function submitBulkDisburse() {
 
             <!-- View Toggle Group -->
             <div class="btn-group shadow-xs" role="group">
-              <button type="button" class="btn btn-sm btn-primary active fw-semibold" id="attendance_view_list_btn" onclick="switchAttendanceView('list')" style="height: 38px; display: inline-flex; align-items: center;">
+              <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="attendance_view_list_btn" onclick="switchAttendanceView('list')" style="height: 38px; display: inline-flex; align-items: center;">
                 <i class="ri-list-check-2 me-1"></i>List View
               </button>
-              <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="attendance_view_calendar_btn" onclick="switchAttendanceView('calendar')" style="height: 38px; display: inline-flex; align-items: center;">
+              <button type="button" class="btn btn-sm btn-primary active fw-semibold" id="attendance_view_calendar_btn" onclick="switchAttendanceView('calendar')" style="height: 38px; display: inline-flex; align-items: center;">
                 <i class="ri-calendar-2-line me-1"></i>Calendar View
               </button>
             </div>
@@ -3388,6 +3817,7 @@ function submitBulkDisburse() {
               <option value="P">Present (P)</option>
               <option value="A">Absent (A)</option>
               <option value="H">Half Day (H)</option>
+              <option value="W">Week Off (W)</option>
               <option value="-">Unmarked (-)</option>
             </select>
           </div>
@@ -3403,7 +3833,7 @@ function submitBulkDisburse() {
     </div>
 
     <!-- 1. LIST VIEW TAB -->
-    <div id="attendance_list_view">
+    <div id="attendance_list_view" class="d-none">
       <div class="card border-0 shadow-sm rounded-4 mb-3 overflow-hidden">
         <div class="card-body p-0">
           <div class="table-responsive">
@@ -3456,11 +3886,13 @@ function submitBulkDisburse() {
                       {% if att.status == 'P' %} btn-primary
                       {% elif att.status == 'A' %} btn-danger
                       {% elif att.status == 'H' %} btn-info
+                      {% elif att.status == 'W' %} btn-secondary
                       {% else %} btn-light text-muted
                       {% endif %}
                     " data-emp-id="{{ emp.id }}" data-date="{{ att.date }}"
+                    data-paid="{{ att.is_paid|yesno:'true,false,false' }}"
                     data-before-joining="{% if att.is_before_joining %}true{% else %}false{% endif %}"
-                    {% if att.is_disabled %}disabled title="{% if att.is_before_joining %}Cannot mark attendance before joining date{% elif emp.is_suspended %}Account is suspended/locked{% elif att.is_future %}Future date (locked){% endif %}"{% endif %}
+                    {% if att.is_disabled %}disabled title="{% if att.is_paid %}Attendance locked after payment{% elif att.is_before_joining %}Cannot mark attendance before joining date{% elif emp.is_suspended %}Account is suspended/locked{% elif att.is_future %}Future date (locked){% endif %}"{% endif %}
                     {% if att.is_disabled %}style="cursor: not-allowed; opacity: 0.35; pointer-events: none;"{% endif %}>
                       {{ att.status }}
                     </button>
@@ -3489,7 +3921,7 @@ function submitBulkDisburse() {
     </div>
 
     <!-- 2. CALENDAR VIEW TAB -->
-    <div id="attendance_calendar_view" class="d-none">
+    <div id="attendance_calendar_view">
       <div class="card border-0 shadow-sm rounded-4 mb-3">
         <div class="card-body p-3">
           <div id="attendance_calendar_grid" class="attendance-calendar-grid"></div>
@@ -3499,6 +3931,7 @@ function submitBulkDisburse() {
             <span class="badge" style="background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;">P Present</span>
             <span class="badge" style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;">A Absent</span>
             <span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;">H Half Day</span>
+            <span class="badge bg-label-secondary">W Week Off</span>
             <span class="badge" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;">Sunday</span>
             <span class="badge bg-primary text-white">Click any day to view & mark attendance</span>
           </div>
@@ -3508,15 +3941,15 @@ function submitBulkDisburse() {
 
     <!-- Calendar Date Attendance Modal Popup -->
     <div class="modal fade" id="calendarAttendanceModal" tabindex="-1" aria-labelledby="calendarAttendanceModalLabel" aria-hidden="true">
-      <div class="modal-dialog modal-dialog-centered" style="max-width: 860px; width: 95%;">
-        <div class="modal-content rounded-4 border-0 shadow-lg overflow-hidden">
-          <div class="modal-header bg-white border-bottom py-3" style="padding-left: 26px; padding-right: 26px;">
+      <div class="modal-dialog modal-dialog-centered modal-xl" style="max-width: 1180px; width: 92%;">
+        <div class="modal-content rounded-4 border-0 shadow-lg overflow-hidden" style="min-height: min(680px, 86vh); display: flex; flex-direction: column;">
+          <div class="modal-header bg-white border-bottom py-3.5" style="padding-bottom: 28px !important; padding-left: 28px !important; padding-right: 28px !important;">
             <div class="d-flex align-items-center gap-3">
-              <div class="rounded-3 d-flex align-items-center justify-content-center shadow-xs" style="width: 44px; height: 44px; background: #F4F7E8; color: #5B6D1B; border: 1px solid #DCE4B8;">
+              <div class="rounded-3 d-flex align-items-center justify-content-center shadow-xs flex-shrink-0" style="width: 46px; height: 46px; background: #F4F7E8; color: #5B6D1B; border: 1px solid #DCE4B8;">
                 <i class="ri-calendar-check-fill fs-3"></i>
               </div>
               <div>
-                <h5 class="modal-title fw-bold mb-0 text-dark" id="calendarAttendanceModalLabel" style="font-size: 1.15rem; letter-spacing: -0.2px;">Daily Attendance Sheet</h5>
+                <h5 class="modal-title fw-bold mb-0 text-dark" id="calendarAttendanceModalLabel" style="font-size: 1.25rem; letter-spacing: -0.2px;">Daily Attendance Sheet</h5>
                 <div class="d-flex align-items-center flex-wrap gap-2 mt-1" id="calendarAttendanceModalSubLabel">
                   <small class="text-muted">Loading attendance details...</small>
                 </div>
@@ -3524,15 +3957,15 @@ function submitBulkDisburse() {
             </div>
             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
           </div>
-          <div class="modal-body p-0" id="calendarAttendanceModalBody">
+          <div class="modal-body p-0 d-flex flex-column flex-grow-1 overflow-hidden" id="calendarAttendanceModalBody">
             <!-- Dynamically populated -->
           </div>
-          <div class="modal-footer bg-light border-top py-2.5 d-flex justify-content-between align-items-center" style="padding-left: 26px; padding-right: 26px;">
-            <div class="d-flex align-items-center gap-2 text-muted" style="font-size: 12px;">
+          <div class="modal-footer bg-light border-top py-3 d-flex justify-content-between align-items-center mt-auto" style="padding-left: 28px !important; padding-right: 28px !important;">
+            <div class="d-flex align-items-center gap-2 text-muted" style="font-size: 12.5px;">
               <span class="d-inline-block rounded-circle bg-success" style="width: 8px; height: 8px; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);"></span>
               <span class="fw-medium">Changes are saved automatically in real-time</span>
             </div>
-            <button type="button" class="btn btn-sm btn-dark px-4 py-1.5 rounded-3 fw-semibold shadow-sm" data-bs-dismiss="modal">Close</button>
+            <button type="button" class="btn btn-sm btn-dark px-4 py-2 rounded-3 fw-semibold shadow-sm" data-bs-dismiss="modal">Close</button>
           </div>
         </div>
       </div>
@@ -3557,30 +3990,52 @@ function submitBulkDisburse() {
     </div> -->
     <div class="card mb-2 shadow-sm">
       <div class="card-body p-0">
-        <div class="d-flex justify-content-between align-items-center px-3 py-2 small bg-gray-100 border-bottom">
-          <div class="d-flex align-items-center gap-2">
+        <div class="d-flex flex-wrap justify-content-between align-items-center px-3 py-2 gap-2 small bg-gray-100 border-bottom">
+          <div class="d-flex align-items-center gap-2 flex-wrap">
             <div class="form-check mb-0">
               <input class="form-check-input" type="checkbox" id="payroll_select_all">
               <label class="form-check-label fw-bold text-muted" for="payroll_select_all">
                 Select All
               </label>
             </div>
-            <span class="fw-bold text-muted">PAYROLL RUN SHEET (LAST 30 DAYS)</span>
+            <span class="fw-bold text-muted text-uppercase">PAYROLL RUN SHEET ({% if is_custom_payroll_date %}{{ payroll_date_label }}{% else %}ALL UNPAID{% endif %})</span>
           </div>
-          <button type="button" class="btn btn-primary btn-sm fw-bold d-none" id="bulk_disburse_btn" onclick="openBulkDisburseModal()">
-            <i class="ri-hand-coin-line me-1"></i> Disburse Selected (<span id="bulk_selected_count">0</span>)
-          </button>
+          <div class="d-flex align-items-center gap-2 flex-wrap ms-auto">
+            <form method="GET" action="" class="d-flex align-items-center gap-2 mb-0" id="payroll_date_filter_form">
+              <input type="hidden" name="tab" value="paycheck_payroll">
+              <div class="d-flex align-items-center gap-1">
+                <span class="text-muted fw-semibold" style="font-size:12px;">From:</span>
+                <input type="date" name="from_date" id="payroll_filter_from" class="form-control form-control-sm px-2" style="font-size:12px; height:32px;" value="{{ payroll_from_date }}">
+              </div>
+              <div class="d-flex align-items-center gap-1">
+                <span class="text-muted fw-semibold" style="font-size:12px;">To:</span>
+                <input type="date" name="to_date" id="payroll_filter_to" class="form-control form-control-sm px-2" style="font-size:12px; height:32px;" value="{{ payroll_to_date }}">
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm px-3 fw-semibold d-inline-flex align-items-center gap-1 shadow-xs" style="height:32px; font-size:12.5px;">
+                <i class="ri-play-fill fs-6"></i> Run
+              </button>
+              {% if is_custom_payroll_date %}
+              <a href="?tab=paycheck_payroll" class="btn btn-outline-secondary btn-sm px-2.5 fw-semibold d-inline-flex align-items-center gap-1" style="height:32px; font-size:12px;" title="Reset to all records">
+                <i class="ri-restart-line"></i> All
+              </a>
+              {% endif %}
+            </form>
+            <button type="button" class="btn btn-primary btn-sm fw-bold d-none" id="bulk_disburse_btn" onclick="openBulkDisburseModal()">
+              <i class="ri-hand-coin-line me-1"></i> Pay Selected (<span id="bulk_selected_count">0</span>)
+            </button>
+          </div>
         </div>
         <div class="border-bottom">
           {% for p in payroll_run_sheet %}
-          <div class="payroll-row p-3 d-flex flex-column flex-md-row justify-content-between gap-3 {% if p.already_paid or p.is_suspended %}opacity-50 bg-light{% endif %}">
+          <div class="payroll-row p-3 d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 {% if p.already_paid or p.is_suspended or not p.present_days %}opacity-50 bg-light{% endif %}">
             <div class="d-flex gap-3 align-items-start" style="min-width:240px;">
-              {% if not p.already_paid and not p.is_suspended %}
+              {% if not p.already_paid and not p.is_suspended and p.present_days %}
               <div class="form-check mt-1">
                 <input class="form-check-input payroll-row-check" type="checkbox"
                       data-id="{{ p.id }}"
                       data-name="{{ p.name }}"
                       data-role="{{ p.role }}"
+                      data-gross="{{ p.gross|floatformat:2 }}"
                       data-present="{{ p.present_days }}"
                       data-advance="{{ p.advance|floatformat:2 }}"
                       data-rate="{{ p.base_rate|floatformat:2 }}"
@@ -3601,39 +4056,28 @@ function submitBulkDisburse() {
                   </span>
                   {% endif %}
                 </div>
-                <small class="text-muted d-flex align-items-center gap-1 mt-1">
-                  Role: {{ p.role }} • Rate: ₹
-                  <input type="number" min="0" max="99999" maxlength="5" class="form-control form-control-sm p-1 row-rate-input" style="width:75px; height:24px; font-size:12px;" value="{{ p.base_rate|floatformat:2 }}" data-id="{{ p.id }}" data-present="{{ p.present_days }}" data-advance="{{ p.advance|floatformat:2 }}" {% if p.already_paid or p.is_suspended %}disabled{% endif %} oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
-                  /
-                  <select name="sl_freq" class="form-select row-freq-select" style="width:95px; height:24px; font-size:11px; padding: 2px 8px;" data-id="{{ p.id }}" {% if p.already_paid or p.is_suspended %}disabled{% endif %}>
-                    <option value="Daily" {% if p.salary_frequency == "Daily" %}selected{% endif %}>Daily</option>
-                    <option value="Weekly" {% if p.salary_frequency == "Weekly" %}selected{% endif %}>Weekly</option>
-                    <option value="Monthly" {% if p.salary_frequency == "Monthly" %}selected{% endif %}>Monthly</option>
-                  </select>
+                <small class="text-muted d-block mt-1">
+                  Role: {{ p.role|default:"Employee" }} &middot; {{ p.present_days|floatformat:"-1" }} worked day{{ p.present_days|pluralize }}
                 </small>
               </div>
             </div>
-            <div class="row flex-grow-1 text-center small">
-              <div class="col-6 col-md-3">
-                <div class="text-muted">Present Days</div>
-                <div class="text-primary fw-bold">{{ p.present_days }} Days</div>
-              </div>
-              <div class="col-6 col-md-3">
-                <div class="text-muted">Absent Days</div>
-                <div class="text-danger fw-semibold">{{ p.absent_days }} Days</div>
-              </div>
-              <div class="col-6 col-md-3">
-                <div class="text-muted">Advance</div>
-                <!-- <div class="text-danger fw-bold">-₹{{ p.advance }}</div> -->
-                <div class="d-flex align-items-center justify-content-center text-danger fw-bold">
-                  -₹ <input type="number" min="0" max="99999" maxlength="5" class="form-control form-control-sm p-1 mx-1 row-adv-input" style="width:70px; height:24px; font-size:12px;" value="{{ p.advance|floatformat:'-2'|default:0 }}" {% if p.already_paid %}disabled{% endif %} oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
+            <div class="row flex-grow-1 text-center small align-items-center">
+              <div class="col-6">
+                <div class="text-muted mb-1">Advance</div>
+                <div class="text-danger fw-bold fs-6">
+                  -₹{{ p.advance|floatformat:2|default:"0.00" }}
                 </div>
               </div>
 
-              <div class="col-6 col-md-3">
-                <div class="text-muted">Incentives</div>
-                <div class="d-flex align-items-center justify-content-center text-primary fw-bold">
-                  +₹ <input type="number" min="0" max="99999" maxlength="5" class="form-control form-control-sm p-1 mx-1 row-inc-input" style="width:70px; height:24px; font-size:12px;" value="0" {% if p.already_paid %}disabled{% endif %} oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
+              <div class="col-6">
+                <div class="d-flex align-items-center justify-content-center gap-1 mb-1">
+                  <div class="form-check mb-0 d-inline-flex align-items-center gap-1">
+                    <input class="form-check-input row-inc-check" type="checkbox" id="inc_check_{{ p.id }}" data-id="{{ p.id }}" onchange="toggleIncentiveInput(this)" {% if p.already_paid or p.is_suspended or not p.present_days %}disabled{% endif %}>
+                    <label class="form-check-label text-muted user-select-none" for="inc_check_{{ p.id }}">Incentives</label>
+                  </div>
+                </div>
+                <div class="row-inc-wrap d-none align-items-center justify-content-center text-primary fw-bold" id="inc_wrap_{{ p.id }}">
+                  +₹ <input type="number" min="0" max="99999" maxlength="5" class="form-control form-control-sm p-1 mx-1 row-inc-input text-center" style="width:75px; height:24px; font-size:12px;" value="0" {% if p.already_paid or p.is_suspended or not p.present_days %}disabled{% endif %} oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
                 </div>
               </div>
             </div>
@@ -3652,12 +4096,16 @@ function submitBulkDisburse() {
               <button class="btn btn-secondary btn-sm fw-bold" disabled>
                 <i class="ri-check-line me-1"></i> Paid
               </button>
+              {% elif p.is_suspended %}
+              <button class="btn btn-secondary btn-sm" disabled>Suspended</button>
+              {% elif not p.present_days %}
+              <button class="btn btn-secondary btn-sm" disabled>No days to pay</button>
               {% else %}
               <button class="btn btn-primary btn-sm fw-bold execute-modal-btn" data-bs-toggle="modal" data-bs-target="#execute_paycheck_modal"
                 data-id="{{ p.id }}" data-name="{{ p.name }}" data-rate="{{ p.base_rate|floatformat:2 }}"
                 data-present="{{ p.present_days }}" data-gross="{{ p.gross|floatformat:2 }}" data-advance="{{ p.advance|floatformat:2 }}" data-net="{{ p.net_pay|floatformat:2 }}"
                 data-frequency="{{ p.salary_frequency }}">
-                <i class="ri-hand-coin-line me-1"></i> Disburse
+                <i class="ri-hand-coin-line me-1"></i> Pay
               </button>
               {% endif %}
             </div>
@@ -3805,6 +4253,7 @@ function submitBulkDisburse() {
               <th>Staff Member</th>
               <th>Advance Amount</th>
               <th>Payment Method</th>
+              <th>Bill / Receipt</th>
               <th>Deduction Status</th>
               <th class="text-end">Actions</th>
             </tr>
@@ -3831,6 +4280,11 @@ function submitBulkDisburse() {
                   <div class="d-flex flex-column justify-content-center">
                     <span class="fw-semibold text-dark mb-0">{{ adv.staff.name }}</span>
                     <small class="text-muted fs-8">{{ adv.staff.role|default:"Staff" }}</small>
+                    {% if adv.description %}
+                    <small class="text-secondary text-truncate mt-0.5" style="max-width: 170px; font-size: 11px;" title="{{ adv.description }}">
+                      <i class="ri-chat-1-line me-1 text-muted"></i>{{ adv.description }}
+                    </small>
+                    {% endif %}
                   </div>
                 </div>
               </td>
@@ -3841,6 +4295,15 @@ function submitBulkDisburse() {
                 <span class="badge bg-label-info border border-info rounded">
                   {{ adv.payment_method }}
                 </span>
+              </td>
+              <td>
+                {% if adv.document_file %}
+                <a href="{{ adv.document_file.url }}" target="_blank" class="btn btn-xs btn-label-primary d-inline-flex align-items-center gap-1 text-primary py-1 px-2 rounded-2" style="font-size: 11px;" title="View attached bill / receipt">
+                  <i class="ri-attachment-line"></i> View Bill
+                </a>
+                {% else %}
+                <span class="text-muted small" style="font-size: 11px;">—</span>
+                {% endif %}
               </td>
               <td>
                 {% if adv.is_paid %}
@@ -3855,11 +4318,11 @@ function submitBulkDisburse() {
               </td>
               <td class="text-end">
                 {% if not adv.is_paid %}
-                <button type="button" class="btn btn-sm btn-outline-danger" onclick="openDeleteAdvanceModal('{{ adv.id }}', '{{ adv.staff.name|escapejs }}', '{{ adv.amount }}')" title="Void Advance">
-                  <i class="ri-delete-bin-line"></i>
+                <button type="button" class="btn btn-sm btn-outline-primary" onclick="openEditAdvanceModal('{{ adv.id }}', '{{ adv.staff.name|escapejs }}', '{{ adv.amount }}', '{{ adv.payment_method|escapejs }}', '{{ adv.date|date:'Y-m-d' }}', '{{ adv.description|default:''|escapejs }}', '{% if adv.document_file %}{{ adv.document_file.url }}{% endif %}', '{% if adv.document_file %}{{ adv.document_file.name|slice:'18:'|escapejs }}{% endif %}')" title="Edit Advance">
+                  <i class="ri-edit-line me-1"></i>Edit
                 </button>
                 {% else %}
-                <span class="badge bg-label-secondary text-secondary rounded-3" title="Settled via paycheck">
+                <span class="badge bg-label-secondary text-secondary rounded-3" title="Settled via payout">
                   <i class="ri-lock-2-line me-1"></i>Settled
                 </span>
                 {% endif %}
@@ -3867,7 +4330,7 @@ function submitBulkDisburse() {
             </tr>
             {% empty %}
             <tr id="advance_empty_initial">
-              <td colspan="6" class="text-center py-5">
+              <td colspan="7" class="text-center py-5">
                 <div class="py-4">
                   <div class="avatar-lg bg-light rounded-circle d-inline-flex align-items-center justify-content-center text-muted mb-3" style="width: 64px; height: 64px;">
                     <i class="ri-hand-coin-line fs-2 text-warning"></i>
@@ -3902,39 +4365,37 @@ function submitBulkDisburse() {
   <div class="modal-dialog modal-dialog-centered modal-md">
     <div class="modal-content">
       <div class="modal-header">
-        <h5 class="modal-title fw-semibold">Bulk Disburse Payroll</h5>
+        <h5 class="modal-title fw-semibold">Bulk Pay Payroll</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
         <p class="small text-muted mb-3">
-          You are about to disburse pay to <strong id="bulk_modal_count">0</strong> staff member(s) using
+          You are about to execute pay for <strong id="bulk_modal_count">0</strong> staff member(s) using
           each employee's current rate, present days, advance, and incentive values shown on the sheet.
         </p>
         <div id="bulk_modal_list" class="mb-3" style="max-height:220px; overflow-y:auto;"></div>
-        <label class="label-title"><i class="ri-bank-card-fill text-warning"></i> Disbursement Payment Type *</label>
-        <div class="d-grid gap-2" id="bulk_payment_method">
-          <label class="radio-card active">
-            <input type="radio" name="bulk_pay" value="Bank Transfer Wire" checked>
-            <span><i class="ri-bank-line me-1"></i> Bank Transfer Wire</span>
-          </label>
-          <label class="radio-card">
-            <input type="radio" name="bulk_pay" value="Hard Cash Handout">
-            <span><i class="ri-cash-line me-1"></i>Hard Cash Handout</span>
-          </label>
-          <label class="radio-card">
-            <input type="radio" name="bulk_pay" value="Instant UPI">
-            <span><i class="ri-smartphone-line me-1"></i>Instant UPI / PhonePe</span>
-          </label>
-          <label class="radio-card">
-            <input type="radio" name="bulk_pay" value="Certified Paper Cheque">
-            <span><i class="ri-edit-line me-1"></i> Certified Paper Cheque</span>
-          </label>
+        <div class="p-2.5 rounded bg-light border d-flex align-items-center justify-content-between mb-3">
+          <span class="text-muted small fw-semibold"><i class="ri-calendar-event-line me-1 text-primary"></i>Payout Period:</span>
+          <span class="fw-bold text-dark small">{% if is_custom_payroll_date %}{{ payroll_from_date }} &ndash; {{ payroll_to_date }}{% else %}All Unpaid Days{% endif %}</span>
+        </div>
+        <div class="mb-3">
+          <label for="bulk_payment_method" class="form-label fw-semibold"><i class="ri-bank-card-fill text-warning me-1"></i> Payment Type *</label>
+          <select id="bulk_payment_method" class="form-select">
+            <option value="Bank Transfer Wire" selected>Bank Transfer Wire</option>
+            <option value="Hard Cash Handout">Hard Cash Handout</option>
+            <option value="Instant UPI">Instant UPI / PhonePe</option>
+            <option value="Certified Paper Cheque">Certified Paper Cheque</option>
+          </select>
+        </div>
+        <div class="mb-3">
+          <label for="bulk_payment_date" class="form-label fw-semibold"><i class="ri-calendar-line text-primary me-1"></i> Payment Date *</label>
+          <input id="bulk_payment_date" type="date" class="form-control" required value="{{ today_str }}">
         </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-primary" id="bulk_disburse_submit_btn" onclick="submitBulkDisburse()">
-          <i class="ri-check-line me-1"></i> Confirm & Disburse All
+          <i class="ri-check-line me-1"></i> Confirm & Pay All
         </button>
       </div>
     </div>
@@ -3942,9 +4403,53 @@ function submitBulkDisburse() {
 </div>
 
 
+<div class="offcanvas offcanvas-end" id="allPayments" tabindex="-1" aria-labelledby="allPaymentsTitle" style="width: min(680px, 100vw);">
+    <div class="offcanvas-header border-bottom">
+      <h5 class="offcanvas-title" id="allPaymentsTitle">Payment History</h5>
+      <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+    </div>
+    <div class="offcanvas-body">
+      <form id="paymentHistoryFilters" class="d-flex flex-wrap align-items-end gap-2 mb-3">
+        <label>Paid from<input class="form-control" name="start" type="date"></label>
+        <label>Paid through<input class="form-control" name="end" type="date"></label>
+        <label>Employee<select name="employee" class="form-select"><option value="">All employees</option>
+          {% for employee in staff_members %}<option value="{{ employee.pk }}">{{ employee.name }}</option>{% endfor %}
+        </select></label>
+        <button type="reset" class="btn btn-outline-secondary">Reset</button>
+      </form>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Payment date</th><th>Payout period</th><th>Employee</th><th>Method</th><th class="text-end">Net pay</th></tr></thead><tbody>
+        {% for payment in historic_payrolls %}
+        <tr data-employee="{{ payment.staff_id }}" data-date="{{ payment.paid_on|date:'Y-m-d' }}"><td>{{ payment.paid_on|date:"d M Y" }}</td><td>{% if payment.period_start and payment.period_end %}{{ payment.period_start|date:"d M Y" }} &ndash; {{ payment.period_end|date:"d M Y" }}{% else %}Not recorded{% endif %}</td><td>{{ payment.staff.name }}</td><td>{{ payment.payment_method }}</td><td class="text-end">&#8377;{{ payment.net_pay|floatformat:2 }}</td></tr>
+        {% endfor %}
+        <tr id="noMatchingPayments" {% if historic_payrolls %}hidden{% endif %}><td colspan="5" class="text-center">No payments found</td></tr>
+      </tbody></table></div>
+    </div>
+</div>
+<script>
+(() => {
+  const form = document.getElementById('paymentHistoryFilters');
+  function filterPayments() {
+    const {start, end, employee} = form.elements;
+    start.max = end.value;
+    end.min = start.value;
+    let matches = 0;
+    for (const row of document.querySelectorAll('#allPayments tr[data-date]')) {
+      const data = row.dataset;
+      row.hidden = Boolean((employee.value && data.employee !== employee.value) ||
+        (start.value && data.date < start.value) || (end.value && data.date > end.value));
+      if (!row.hidden) matches++;
+    }
+    document.getElementById('noMatchingPayments').hidden = matches > 0;
+  }
+  form.addEventListener('input', filterPayments);
+  form.addEventListener('submit', event => event.preventDefault());
+  form.addEventListener('reset', () => setTimeout(filterPayments, 0));
+})();
+</script>
+
 <!-- Add Staff Modal -->
 <div class="modal fade" id="add_staff_modal" data-bs-keyboard="false" tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-focus="false">
-  <div class="modal-dialog modal-dialog-centered modal-lg">
+  <div class="modal-dialog modal-dialog-centered modal-xl" style="max-width: 1200px;">
     <div class="modal-content">
 
       <!-- Header -->
@@ -3959,28 +4464,28 @@ function submitBulkDisburse() {
           <div class="modal-body">
     
             <div class="row g-3">
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Full Name</label>
                 <input type="text" class="form-control border rounded" id="add_name" placeholder="Liam Sterling" required>
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Mobile Number</label>
                 <input maxlength="13" type="text" class="form-control border rounded" id="add_mobile" placeholder="+91 9876543210" required>
                 <div id="add_mobile_feedback" class="text-danger small mt-1 d-none"></div>
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Date of Joining <span class="text-danger">*</span></label>
                 <input type="date" class="form-control border rounded" id="add_doj" value="{{ today_str }}" required>
               </div>
 
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Date of Birth</label>
                 <input type="date" class="form-control border rounded" id="add_dob">
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Gender</label>
                 <select class="form-select select2" id="add_gender" data-placeholder="Select Gender">
                   <option value="">Select Gender</option>
@@ -3989,7 +4494,8 @@ function submitBulkDisburse() {
                   <option value="Other">Other</option>
                 </select>
               </div>
-              <div class="col-md-6">
+
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Designation</label>
                   <button type="button" class="btn btn-sm btn-link text-primary p-0 text-decoration-none fw-semibold" style="font-size:12px;" onclick="openQuickDesignationModal('add')">
@@ -4003,7 +4509,8 @@ function submitBulkDisburse() {
                   {% endfor %}
                 </select>
               </div>
-              <div class="col-md-6">
+
+              <div class="col-md-4">
                 <label class="form-label">Salary Frequency</label>
                 <select class="form-select select2" id="add_sal_freq" data-placeholder="Select Salary Frequency">
                   <option value="">Select Salary Frequency</option>
@@ -4012,12 +4519,21 @@ function submitBulkDisburse() {
                   <option value="Weekly">Weekly</option>
                 </select>
               </div>
-              <div class="col-md-6">
+
+              <div class="col-md-4">
                 <label class="form-label">Salary</label>
                 <input type="text" class="form-control border rounded" id="add_salary" placeholder="5000" required>
               </div>
+
+              <div class="col-md-4">
+                <label class="form-label">Status</label>
+                <select class="form-select select2" id="add_status" data-placeholder="Select Status">
+                  <option value="0">Active</option>
+                  <option value="1">Suspended locked</option>
+                </select>
+              </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Document Type</label>
                   <button type="button" class="btn btn-sm btn-link text-primary p-0 text-decoration-none fw-semibold" style="font-size:12px;" onclick="openQuickDocTypeModal('add')">
@@ -4032,7 +4548,7 @@ function submitBulkDisburse() {
                 </select>
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Upload Document</label>
                   <div class="d-flex align-items-center gap-2">
@@ -4051,18 +4567,18 @@ function submitBulkDisburse() {
                       <i class="ri-file-text-line" id="add_doc_icon"></i>
                     </div>
                   </div>
-                  <div class="flex-grow-1">
+                  <div class="flex-grow-1 min-w-0">
                     <input type="file" class="form-control border rounded" id="add_docfile" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx">
                   </div>
                 </div>
                 <div id="add_doc_name_badge" class="mt-1 small d-none">
-                  <a href="#" target="_blank" id="add_doc_view_link" class="badge bg-label-primary text-decoration-none d-inline-flex align-items-center gap-1 text-truncate" style="max-width: 260px;">
+                  <a href="#" target="_blank" id="add_doc_view_link" class="badge bg-label-primary text-decoration-none d-inline-flex align-items-center gap-1 text-truncate" style="max-width: 240px;">
                     <i class="ri-external-link-line"></i> <span id="add_doc_name_text"></span>
                   </a>
                 </div>
               </div>
 
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Profile Image</label>
                   <button type="button" class="btn btn-sm btn-link text-danger p-0 text-decoration-none fw-semibold d-none" id="add_remove_image_btn" style="font-size:12px;" onclick="clearAddProfileImage()">
@@ -4076,19 +4592,10 @@ function submitBulkDisburse() {
                       <i class="ri-user-3-line"></i>
                     </div>
                   </div>
-                  <div class="flex-grow-1">
+                  <div class="flex-grow-1 min-w-0">
                     <input type="file" class="form-control border rounded" id="add_profile_image" accept="image/*">
                   </div>
                 </div>
-              </div>
-
-    
-              <div class="col-md-12">
-                <label class="form-label">Status</label>
-                <select class="form-select select2" id="add_status" data-placeholder="Select Status">
-                  <option value="0">Active</option>
-                  <option value="1">Suspended locked</option>
-                </select>
               </div>
 
               <div class="col-md-12">
@@ -4112,14 +4619,40 @@ function submitBulkDisburse() {
               <!-- Role & Permissions Section -->
               <div class="col-12 mt-3">
                 <div class="permissions-card">
-                    <div class="mb-2">
+                    <div class="mb-2" {% if is_acting_as_manager %}style="display: none;"{% endif %}>
                       <label class="custom-checkbox-orange fw-bold text-orange-main" for="addRoleManagerCheck">
                         <input type="checkbox" id="addRoleManagerCheck">
                         <span class="checkbox-indicator"></span>
                         <span>Assign as Manager (Role: Manager)</span>
+                        {% if manager_limit_reached %}
+                          <span class="badge bg-warning-subtle text-warning border border-warning ms-2" style="font-size: 11px;"><i class="ri-lock-line me-1"></i>Limit: {{ max_managers }} Reached</span>
+                        {% endif %}
                       </label>
                       <div class="text-muted small mt-1 ms-4">
                         Grants manager privileges for operating and overseeing assigned farmer activities.
+                      </div>
+                    </div>
+
+                    <div id="add_under_manager_wrapper" class="mt-2 pt-2 border-top">
+                      <div class="d-flex justify-content-between align-items-center mb-1">
+                        <label class="form-label small fw-semibold mb-0" for="add_reporting_manager">
+                          <i class="ri-user-star-line me-1 text-orange-main"></i> Under Manager
+                        </label>
+                        <button type="button" class="btn btn-sm btn-link text-danger p-0 text-decoration-none fw-semibold" id="add_clear_reporting_mgr_btn" style="font-size: 11px;" onclick="$('#add_reporting_manager').val('none').trigger('change');">
+                          <i class="ri-close-circle-line me-1"></i> Remove Manager
+                        </button>
+                      </div>
+                      <select class="form-select select2" id="add_reporting_manager" data-placeholder="Select Manager (Optional)" data-allow-clear="true">
+                        <option value="">Select Manager</option>
+                        <option value="none">-- None (Remove Manager) --</option>
+                        {% for mgr in managers_list %}
+                          {% if mgr.status != '1' %}
+                          <option value="{{ mgr.id }}" {% if is_acting_as_manager and active_manager.id == mgr.id %}selected{% endif %}>{{ mgr.name }}</option>
+                          {% endif %}
+                        {% endfor %}
+                      </select>
+                      <div class="text-muted small mt-1" style="font-size: 11px;">
+                        Assign this employee under a manager so that manager can oversee their tasks &amp; activities.
                       </div>
                     </div>
 
@@ -4137,7 +4670,7 @@ function submitBulkDisburse() {
 
                       <div id="add_permissions_container" class="row g-3 mt-1">
                         {% for perm in permissions %}
-                        <div class="col-6 col-md-4">
+                        <div class="col-6 col-md-3">
                           <label class="custom-checkbox-orange" for="add_perm_{{ forloop.counter }}">
                             <input type="checkbox" class="add-perm-check" value="{{ perm }}" id="add_perm_{{ forloop.counter }}">
                             <span class="checkbox-indicator"></span>
@@ -4166,7 +4699,7 @@ function submitBulkDisburse() {
 
 <!-- Edit Staff Modal -->
 <div class="modal fade" id="edit_staff_modal" data-bs-keyboard="false" tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-focus="false">
-  <div class="modal-dialog modal-dialog-centered modal-lg">
+  <div class="modal-dialog modal-dialog-centered modal-xl" style="max-width: 1200px;">
     <div class="modal-content">
 
       <!-- Header -->
@@ -4180,28 +4713,28 @@ function submitBulkDisburse() {
           <input type="hidden" id="edit_staff_id">
           <div class="modal-body">
             <div class="row g-3">
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Full Name</label>
                 <input type="text" class="form-control border rounded" id="edit_name" required>
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Mobile Number</label>
                 <input type="text" class="form-control border rounded" id="edit_mobile" required>
                 <div id="edit_mobile_feedback" class="text-danger small mt-1 d-none"></div>
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Date of Joining</label>
                 <input type="date" class="form-control border rounded" id="edit_doj">
               </div>
 
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Date of Birth</label>
                 <input type="date" class="form-control border rounded" id="edit_dob">
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <label class="form-label">Gender</label>
                 <select class="form-select select2" id="edit_gender" data-placeholder="Select Gender">
                   <option value="">Select Gender</option>
@@ -4211,7 +4744,7 @@ function submitBulkDisburse() {
                 </select>
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Designation</label>
                   <button type="button" class="btn btn-sm btn-link text-primary p-0 text-decoration-none fw-semibold" style="font-size:12px;" onclick="openQuickDesignationModal('edit')">
@@ -4225,7 +4758,8 @@ function submitBulkDisburse() {
                   {% endfor %}
                 </select>
               </div>
-              <div class="col-md-6">
+
+              <div class="col-md-4">
                 <label class="form-label">Salary Frequency</label>
                 <select class="form-select select2" id="edit_sal_freq" data-placeholder="Select Salary Frequency">
                   <option value="">Select Salary Frequency</option>
@@ -4234,12 +4768,21 @@ function submitBulkDisburse() {
                   <option value="Weekly">Weekly</option>
                 </select>
               </div>
-              <div class="col-md-6">
+
+              <div class="col-md-4">
                 <label class="form-label">Salary</label>
                 <input type="text" class="form-control border rounded" id="edit_salary" placeholder="5000" required>
               </div>
 
-              <div class="col-md-6">
+              <div class="col-md-4">
+                <label class="form-label">Status</label>
+                <select class="form-select select2" id="edit_status" data-placeholder="Select Status">
+                  <option value="0">Active</option>
+                  <option value="1">Suspended locked</option>
+                </select>
+              </div>
+
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Document Type</label>
                   <button type="button" class="btn btn-sm btn-link text-primary p-0 text-decoration-none fw-semibold" style="font-size:12px;" onclick="openQuickDocTypeModal('edit')">
@@ -4254,7 +4797,7 @@ function submitBulkDisburse() {
                 </select>
               </div>
     
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Upload Document</label>
                   <div class="d-flex align-items-center gap-2">
@@ -4273,18 +4816,18 @@ function submitBulkDisburse() {
                       <i class="ri-file-text-line" id="edit_doc_icon"></i>
                     </div>
                   </div>
-                  <div class="flex-grow-1">
+                  <div class="flex-grow-1 min-w-0">
                     <input type="file" class="form-control border rounded" id="edit_docfile" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx">
                   </div>
                 </div>
                 <div id="edit_doc_name_badge" class="mt-1 small d-none">
-                  <a href="#" target="_blank" id="edit_doc_view_link" class="badge bg-label-primary text-decoration-none d-inline-flex align-items-center gap-1 text-truncate" style="max-width: 260px;">
+                  <a href="#" target="_blank" id="edit_doc_view_link" class="badge bg-label-primary text-decoration-none d-inline-flex align-items-center gap-1 text-truncate" style="max-width: 240px;">
                     <i class="ri-external-link-line"></i> <span id="edit_doc_name_text">View Document</span>
                   </a>
                 </div>
               </div>
 
-              <div class="col-md-6">
+              <div class="col-md-4">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <label class="form-label mb-0">Profile Image</label>
                   <button type="button" class="btn btn-sm btn-link text-danger p-0 text-decoration-none fw-semibold d-none" id="edit_remove_image_btn" style="font-size:12px;" onclick="clearEditProfileImage()">
@@ -4298,20 +4841,11 @@ function submitBulkDisburse() {
                       <i class="ri-user-3-line"></i>
                     </div>
                   </div>
-                  <div class="flex-grow-1">
+                  <div class="flex-grow-1 min-w-0">
                     <input type="file" class="form-control border rounded" id="edit_profile_image" accept="image/*">
                   </div>
                 </div>
               </div>
-    
-              <div class="col-md-12">
-                <label class="form-label">Status</label>
-                <select class="form-select select2" id="edit_status" data-placeholder="Select Status">
-                  <option value="0">Active</option>
-                  <option value="1">Suspended locked</option>
-                </select>
-              </div>
-
 
               <div class="col-md-12">
                 <label class="form-label">Address</label>
@@ -4334,12 +4868,38 @@ function submitBulkDisburse() {
               <!-- Role & Permissions Section -->
               <div class="col-12 mt-3">
                 <div class="permissions-card">
-                    <div class="mb-2">
+                    <div class="mb-2" {% if is_acting_as_manager %}style="display: none;"{% endif %}>
                       <label class="custom-checkbox-orange fw-bold text-orange-main" for="editRoleManagerCheck">
                         <input type="checkbox" id="editRoleManagerCheck">
                         <span class="checkbox-indicator"></span>
                         <span>Assign as Manager (Role: Manager)</span>
+                        {% if manager_limit_reached %}
+                          <span class="badge bg-warning-subtle text-warning border border-warning ms-2" style="font-size: 11px;"><i class="ri-lock-line me-1"></i>Limit: {{ max_managers }} Reached</span>
+                        {% endif %}
                       </label>
+                    </div>
+
+                    <div id="edit_under_manager_wrapper" class="mt-2 pt-2 border-top">
+                      <div class="d-flex justify-content-between align-items-center mb-1">
+                        <label class="form-label small fw-semibold mb-0" for="edit_reporting_manager">
+                          <i class="ri-user-star-line me-1 text-orange-main"></i> Under Manager
+                        </label>
+                        <button type="button" class="btn btn-sm btn-link text-danger p-0 text-decoration-none fw-semibold" id="edit_clear_reporting_mgr_btn" style="font-size: 11px;" onclick="$('#edit_reporting_manager').val('none').trigger('change');">
+                          <i class="ri-close-circle-line me-1"></i> Remove Manager
+                        </button>
+                      </div>
+                      <select class="form-select select2" id="edit_reporting_manager" data-placeholder="Select Manager (Optional)" data-allow-clear="true">
+                        <option value="">Select Manager</option>
+                        <option value="none">-- None (Remove Manager) --</option>
+                        {% for mgr in managers_list %}
+                          {% if mgr.status != '1' %}
+                          <option value="{{ mgr.id }}">{{ mgr.name }}</option>
+                          {% endif %}
+                        {% endfor %}
+                      </select>
+                      <div class="text-muted small mt-1" style="font-size: 11px;">
+                        Assign this employee under a manager so that manager can oversee their tasks &amp; activities.
+                      </div>
                     </div>
 
                     <div id="edit_permissions_wrapper" style="display: none;">
@@ -4356,7 +4916,7 @@ function submitBulkDisburse() {
 
                       <div id="edit_permissions_container" class="row g-3 mt-1">
                         {% for perm in permissions %}
-                        <div class="col-6 col-md-4">
+                        <div class="col-6 col-md-3">
                           <label class="custom-checkbox-orange" for="edit_perm_{{ forloop.counter }}">
                             <input type="checkbox" class="edit-perm-check" value="{{ perm }}" id="edit_perm_{{ forloop.counter }}">
                             <span class="checkbox-indicator"></span>
@@ -4385,23 +4945,30 @@ function submitBulkDisburse() {
 
 <!-- Quick Add Document Type Modal -->
 <div class="modal fade" id="quick_add_doc_type_modal" tabindex="-1" aria-hidden="true" style="z-index: 10700 !important;" data-bs-backdrop="false">
-  <div class="modal-dialog modal-sm modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered" style="max-width: 440px;">
     <div class="modal-content border-0 shadow-lg rounded-3" style="border: 1px solid rgba(0,0,0,0.12) !important;">
-      <div class="modal-header border-bottom py-2">
-        <h6 class="modal-title fw-bold text-dark"><i class="ri-add-circle-line me-1 text-primary"></i> Quick Add Document Type</h6>
+      <div class="modal-header border-bottom py-2.5 px-3 bg-light">
+        <h6 class="modal-title fw-bold text-dark mb-0"><i class="ri-add-circle-line me-1 text-primary"></i> Quick Add Document Type</h6>
         <button type="button" class="btn-close" onclick="closeQuickDocTypeModal()" aria-label="Close"></button>
       </div>
-      <div class="modal-body py-3">
+      <div class="modal-body py-3 px-3">
         <div class="mb-2">
           <label class="form-label small fw-semibold">Document Type Name <span class="text-danger">*</span></label>
           <input type="text" id="quick_doc_type_name" class="form-control form-control-sm" placeholder="e.g. Passport, Ration Card">
         </div>
-        <div class="mb-2">
+        <div class="mb-3">
           <label class="form-label small fw-semibold">Description</label>
           <textarea id="quick_doc_type_desc" class="form-control form-control-sm" rows="2" placeholder="Optional description..."></textarea>
         </div>
+        <div class="border-top pt-2.5 mt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+            <span class="fw-bold text-muted text-uppercase" style="font-size: 11px; letter-spacing: 0.5px;">Existing Document Types</span>
+            <span class="badge rounded-pill bg-light text-secondary border flex-shrink-0" id="quick_doc_type_count_badge" aria-live="polite">Loading…</span>
+          </div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-2 border bg-light" id="quick_doc_type_items_list" style="max-height: 170px; min-height: 54px;"></div>
+        </div>
       </div>
-      <div class="modal-footer border-top py-2 d-flex justify-content-end">
+      <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end gap-2">
         <button type="button" class="btn btn-sm btn-light" onclick="closeQuickDocTypeModal()">Cancel</button>
         <button type="button" class="btn btn-sm btn-primary" onclick="submitQuickDocType()">
           <i class="ri-check-line me-1"></i> Add Document Type
@@ -4413,58 +4980,35 @@ function submitBulkDisburse() {
 
 <!-- Quick Add Designation Modal -->
 <div class="modal fade" id="quick_add_designation_modal" tabindex="-1" aria-hidden="true" style="z-index: 10700 !important;" data-bs-backdrop="false">
-  <div class="modal-dialog modal-sm modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered" style="max-width: 440px;">
     <div class="modal-content border-0 shadow-lg rounded-3" style="border: 1px solid rgba(0,0,0,0.12) !important;">
-      <div class="modal-header border-bottom py-2">
-        <h6 class="modal-title fw-bold text-dark"><i class="ri-add-circle-line me-1 text-primary"></i> Quick Add Designation</h6>
+      <div class="modal-header border-bottom py-2.5 px-3 bg-light">
+        <h6 class="modal-title fw-bold text-dark mb-0"><i class="ri-add-circle-line me-1 text-primary"></i> Quick Add Designation</h6>
         <button type="button" class="btn-close" onclick="closeQuickDesignationModal()" aria-label="Close"></button>
       </div>
-      <div class="modal-body py-3">
+      <div class="modal-body py-3 px-3">
         <div class="mb-2">
           <label class="form-label small fw-semibold">Designation Name <span class="text-danger">*</span></label>
           <input type="text" id="quick_designation_name" class="form-control form-control-sm" placeholder="e.g. Field Supervisor">
         </div>
-        <div class="mb-2">
+        <div class="mb-3">
           <label class="form-label small fw-semibold">Description</label>
           <textarea id="quick_designation_desc" class="form-control form-control-sm" rows="2" placeholder="Optional description..."></textarea>
         </div>
+        <div class="border-top pt-2.5 mt-2">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+            <span class="fw-bold text-muted text-uppercase" style="font-size: 11px; letter-spacing: 0.5px;">Existing Designations</span>
+            <span class="badge rounded-pill bg-light text-secondary border flex-shrink-0" id="quick_designation_count_badge" aria-live="polite">Loading…</span>
+          </div>
+          <div class="quick-master-items-list overflow-auto rounded-2 p-2 border bg-light" id="quick_designation_items_list" style="max-height: 170px; min-height: 54px;"></div>
+        </div>
       </div>
-      <div class="modal-footer border-top py-2 d-flex justify-content-end">
+      <div class="modal-footer border-top py-2 px-3 bg-light d-flex justify-content-end gap-2">
         <button type="button" class="btn btn-sm btn-light" onclick="closeQuickDesignationModal()">Cancel</button>
         <button type="button" class="btn btn-sm btn-primary" onclick="submitQuickDesignation()">
           <i class="ri-check-line me-1"></i> Add Designation
         </button>
       </div>
-    </div>
-  </div>
-</div>
-
-<!-- Delete staff Modal -->
-<div class="modal fade" id="delete_staff_modal" tabindex="-1">
-  <div class="modal-dialog modal-dialog-centered modal-sm">
-    <div class="modal-content">
-
-      <div class="modal-header">
-        <h5 class="modal-title text-danger">Confirm Delete</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-      </div>
-
-      <div class="modal-body text-center">
-        <p class="mb-0">
-          Are you sure you want to delete
-          <strong id="deleteFarmerName">this Staff</strong>?
-        </p>
-      </div>
-
-      <div class="modal-footer justify-content-center">
-        <button type="button" class="btn btn-light" data-bs-dismiss="modal">
-          Cancel
-        </button>
-        <button type="button" class="btn btn-danger" id="confirmDeleteBtn">
-          Yes, Delete
-        </button>
-      </div>
-
     </div>
   </div>
 </div>
@@ -4624,50 +5168,65 @@ function submitBulkDisburse() {
           </div>
         </div>
 
-        <!-- 3 Modern KPI Summary Cards -->
-        <div class="row g-2.5 mt-3">
-          <div class="col-4">
+        <!-- 4 Modern KPI Summary Cards -->
+        <div class="row g-2 mt-3">
+          <div class="col-6 col-md-3">
             <div class="p-3 rounded-4 border h-100 d-flex flex-column justify-content-between position-relative overflow-hidden" 
                  style="background: linear-gradient(145deg, #F0FDF4 0%, #DCFCE7 100%); border-color: #BBF7D0 !important; box-shadow: 0 2px 5px rgba(22, 163, 74, 0.06);">
-              <div class="d-flex align-items-center justify-content-between mb-1.5">
-                <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 28px; height: 28px; background: #FFFFFF; color: #16A34A; box-shadow: 0 1px 2px rgba(22, 163, 74, 0.15);">
+              <div class="d-flex align-items-center justify-content-between mb-1">
+                <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 26px; height: 26px; background: #FFFFFF; color: #16A34A; box-shadow: 0 1px 2px rgba(22, 163, 74, 0.15);">
                   <i class="ri-hand-coin-line fs-6"></i>
                 </div>
                 <span class="badge rounded-pill fw-bold" style="background: rgba(22, 163, 74, 0.18); color: #15803D; font-size: 9px; padding: 2px 6px;" id="ph_kpi_payout_count">1 Paycheck</span>
               </div>
               <div>
-                <small class="text-uppercase fw-bold d-block" style="font-size: 9.5px; letter-spacing: 0.6px; color: #166534;">Total Payout</small>
-                <div class="fw-bold mt-0.5" style="font-size: 1.15rem; color: #15803D; font-family: system-ui, -apple-system, sans-serif; letter-spacing: -0.3px; line-height: 1.2;" id="ph_kpi_total_disbursed">₹0.00</div>
+                <small class="text-uppercase fw-bold d-block" style="font-size: 9px; letter-spacing: 0.6px; color: #166534;">Total Payout</small>
+                <div class="fw-bold mt-1" style="font-size: 1rem; color: #15803D; font-family: system-ui, -apple-system, sans-serif; letter-spacing: -0.3px; line-height: 1.2;" id="ph_kpi_total_disbursed">₹0.00</div>
               </div>
             </div>
           </div>
-          <div class="col-4">
+          <div class="col-6 col-md-3">
             <div class="p-3 rounded-4 border h-100 d-flex flex-column justify-content-between position-relative overflow-hidden" 
                  style="background: linear-gradient(145deg, #FFFBEB 0%, #FEF3C7 100%); border-color: #FDE68A !important; box-shadow: 0 2px 5px rgba(217, 119, 6, 0.06);">
-              <div class="d-flex align-items-center justify-content-between mb-1.5">
-                <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 28px; height: 28px; background: #FFFFFF; color: #D97706; box-shadow: 0 1px 2px rgba(217, 119, 6, 0.15);">
+              <div class="d-flex align-items-center justify-content-between mb-1">
+                <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 26px; height: 26px; background: #FFFFFF; color: #D97706; box-shadow: 0 1px 2px rgba(217, 119, 6, 0.15);">
                   <i class="ri-wallet-3-line fs-6"></i>
                 </div>
                 <span class="badge rounded-pill fw-bold" style="background: rgba(217, 119, 6, 0.18); color: #B45309; font-size: 9px; padding: 2px 6px;" id="ph_kpi_advance_count">1 Advance</span>
               </div>
               <div>
-                <small class="text-uppercase fw-bold d-block" style="font-size: 9.5px; letter-spacing: 0.6px; color: #92400E;">Total Advances</small>
-                <div class="fw-bold mt-0.5" style="font-size: 1.15rem; color: #B45309; font-family: system-ui, -apple-system, sans-serif; letter-spacing: -0.3px; line-height: 1.2;" id="ph_kpi_total_advance">₹0.00</div>
+                <small class="text-uppercase fw-bold d-block" style="font-size: 9px; letter-spacing: 0.6px; color: #92400E;">Total Advances</small>
+                <div class="fw-bold mt-1" style="font-size: 1rem; color: #B45309; font-family: system-ui, -apple-system, sans-serif; letter-spacing: -0.3px; line-height: 1.2;" id="ph_kpi_total_advance">₹0.00</div>
               </div>
             </div>
           </div>
-          <div class="col-4">
+          <div class="col-6 col-md-3">
             <div class="p-3 rounded-4 border h-100 d-flex flex-column justify-content-between position-relative overflow-hidden" 
                  style="background: linear-gradient(145deg, #FEF2F2 0%, #FEE2E2 100%); border-color: #FECACA !important; box-shadow: 0 2px 5px rgba(220, 38, 38, 0.06);">
-              <div class="d-flex align-items-center justify-content-between mb-1.5">
-                <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 28px; height: 28px; background: #FFFFFF; color: #DC2626; box-shadow: 0 1px 2px rgba(220, 38, 38, 0.15);">
+              <div class="d-flex align-items-center justify-content-between mb-1">
+                <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 26px; height: 26px; background: #FFFFFF; color: #DC2626; box-shadow: 0 1px 2px rgba(220, 38, 38, 0.15);">
                   <i class="ri-time-line fs-6"></i>
                 </div>
                 <span class="badge rounded-pill fw-bold" style="background: rgba(220, 38, 38, 0.18); color: #991B1B; font-size: 9px; padding: 2px 6px;">To Deduct</span>
               </div>
               <div>
-                <small class="text-uppercase fw-bold d-block" style="font-size: 9.5px; letter-spacing: 0.6px; color: #991B1B;">Pending Adv</small>
-                <div class="fw-bold mt-0.5" style="font-size: 1.15rem; color: #B91C1C; font-family: system-ui, -apple-system, sans-serif; letter-spacing: -0.3px; line-height: 1.2;" id="ph_kpi_pending_advance">₹0.00</div>
+                <small class="text-uppercase fw-bold d-block" style="font-size: 9px; letter-spacing: 0.6px; color: #991B1B;">Pending Adv</small>
+                <div class="fw-bold mt-1" style="font-size: 1rem; color: #B91C1C; font-family: system-ui, -apple-system, sans-serif; letter-spacing: -0.3px; line-height: 1.2;" id="ph_kpi_pending_advance">₹0.00</div>
+              </div>
+            </div>
+          </div>
+          <div class="col-6 col-md-3">
+            <div class="p-3 rounded-4 border h-100 d-flex flex-column justify-content-between position-relative overflow-hidden" 
+                 style="background: linear-gradient(145deg, #EFF6FF 0%, #DBEAFE 100%); border-color: #BFDBFE !important; box-shadow: 0 2px 5px rgba(37, 99, 235, 0.06);">
+              <div class="d-flex align-items-center justify-content-between mb-1">
+                <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 26px; height: 26px; background: #FFFFFF; color: #2563EB; box-shadow: 0 1px 2px rgba(37, 99, 235, 0.15);">
+                  <i class="ri-money-dollar-circle-line fs-6"></i>
+                </div>
+                <span class="badge rounded-pill fw-bold" style="background: rgba(37, 99, 235, 0.15); color: #1D4ED8; font-size: 9px; padding: 2px 6px;" id="ph_kpi_pending_payout_count">0 Days</span>
+              </div>
+              <div>
+                <small class="text-uppercase fw-bold d-block" style="font-size: 9px; letter-spacing: 0.6px; color: #1E40AF;">Pending Payout</small>
+                <div class="fw-bold mt-1" style="font-size: 1rem; color: #1D4ED8; font-family: system-ui, -apple-system, sans-serif; letter-spacing: -0.3px; line-height: 1.2;" id="ph_kpi_pending_payout_amount">₹0.00</div>
               </div>
             </div>
           </div>
@@ -4686,6 +5245,11 @@ function submitBulkDisburse() {
             <i class="ri-wallet-3-line fs-6"></i>
             <span>Advance History</span>
             <span class="badge rounded-pill" id="ph_badge_advance_count">0</span>
+          </button>
+          <button type="button" class="ph-custom-tab-btn" id="ph_tab_pending_btn" onclick="switchPHTab('pending')">
+            <i class="ri-money-dollar-circle-line fs-6"></i>
+            <span>Pending Payouts</span>
+            <span class="badge rounded-pill" id="ph_badge_pending_count" style="background: #2563EB; color: #fff;">0</span>
           </button>
         </div>
       </div>
@@ -4719,6 +5283,33 @@ function submitBulkDisburse() {
             <p class="text-muted small mb-0">This employee has not taken any cash or bank advances.</p>
           </div>
         </div>
+
+        <!-- 3. PENDING PAYOUTS TAB -->
+        <div class="tab-pane fade" id="ph_tab_pending" role="tabpanel">
+          <!-- Summary banner -->
+          <div id="ph_pending_summary_banner" class="rounded-3 p-3 mb-3 d-none" style="background: linear-gradient(135deg, #EFF6FF 0%, #DBEAFE 100%); border: 1px solid #BFDBFE;">
+            <div class="d-flex align-items-center justify-content-between">
+              <div>
+                <small class="text-uppercase fw-bold d-block" style="font-size: 9.5px; letter-spacing: 0.6px; color: #1E40AF;">Total Pending Payout</small>
+                <div class="fw-bold" style="font-size: 1.3rem; color: #1D4ED8;" id="ph_pending_total_banner">₹0.00</div>
+              </div>
+              <div class="rounded-circle d-flex align-items-center justify-content-center" style="width: 42px; height: 42px; background: #fff; color: #2563EB; border: 1px solid #BFDBFE;">
+                <i class="ri-money-dollar-circle-line fs-4"></i>
+              </div>
+            </div>
+            <small class="text-muted mt-1 d-block" style="font-size: 11px;">Attendance marked but payment not yet processed.</small>
+          </div>
+          <div id="ph_pending_list" class="d-flex flex-column gap-2">
+            <!-- Dynamically populated -->
+          </div>
+          <div id="ph_pending_empty" class="text-center py-5 d-none">
+            <div class="rounded-circle bg-light text-muted d-inline-flex align-items-center justify-content-center mb-2" style="width: 52px; height: 52px;">
+              <i class="ri-checkbox-circle-line fs-3 text-success"></i>
+            </div>
+            <h6 class="fw-bold text-dark mb-1">All Paid Up!</h6>
+            <p class="text-muted small mb-0">No unpaid attendance records found for this employee.</p>
+          </div>
+        </div>
       </div>
 
       <!-- Footer -->
@@ -4737,7 +5328,7 @@ function submitBulkDisburse() {
   <div class="modal-dialog modal-dialog-centered modal-md">
     <div class="modal-content">
       <div class="modal-header">
-        <h5 class="modal-title fw-semibold">Execute Paycheck: <span id="execute_emp_name"></span></h5>
+        <h5 class="modal-title fw-semibold">Execute Pay: <span id="execute_emp_name"></span></h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
@@ -4773,37 +5364,33 @@ function submitBulkDisburse() {
                 </div>
               </div>
               <div class="mt-3">
-                <label class="label-title"><i class="ri-bank-card-fill text-warning"></i> Disbursement Payment Type *</label>
-                <div class="d-grid gap-2" id="execute_payment_method">
-                  <label class="radio-card active">
-                    <input type="radio" name="exec_pay" value="Bank Transfer Wire" checked>
-                    <span><i class="ri-bank-line me-1"></i> Bank Transfer Wire</span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="exec_pay" value="Hard Cash Handout">
-                    <span><i class="ri-cash-line me-1"></i>Hard Cash Handout</span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="exec_pay" value="Instant UPI">
-                    <span><i class="ri-smartphone-line me-1"></i>Instant UPI / PhonePe</span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="exec_pay" value="Certified Paper Cheque">
-                    <span><i class="ri-edit-line me-1"></i> Certified Paper Cheque</span>
-                  </label>
+                <div class="p-2.5 rounded bg-light border d-flex align-items-center justify-content-between mb-3">
+                  <span class="text-muted small fw-semibold"><i class="ri-calendar-event-line me-1 text-primary"></i>Payout Period:</span>
+                  <span class="fw-bold text-dark small">{% if is_custom_payroll_date %}{{ payroll_from_date }} &ndash; {{ payroll_to_date }}{% else %}All Unpaid Days{% endif %}</span>
+                </div>
+                <div class="mb-3">
+                  <label for="execute_payment_method" class="form-label fw-semibold"><i class="ri-bank-card-fill text-warning me-1"></i> Payment Type *</label>
+                  <select id="execute_payment_method" class="form-select">
+                    <option value="Bank Transfer Wire" selected>Bank Transfer Wire</option>
+                    <option value="Hard Cash Handout">Hard Cash Handout</option>
+                    <option value="Instant UPI">Instant UPI / PhonePe</option>
+                    <option value="Certified Paper Cheque">Certified Paper Cheque</option>
+                  </select>
+                </div>
+                <div class="mb-3">
+                  <label for="execute_payment_date" class="form-label fw-semibold"><i class="ri-calendar-line text-primary me-1"></i> Payment Date *</label>
+                  <input id="execute_payment_date" type="date" class="form-control" required value="{{ today_str }}">
                 </div>
               </div>
-              <div class="mt-3">
-                <label class="label-title">
-                  Update Salary Advance Deduction (₹)
-                </label>
-                <div class="input-icon">
-                  <span>₹</span>
-                  <input type="number" min="0" max="99999" maxlength="5" id="execute_advance_input" class="form-control" value="0" oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
+              <input type="hidden" id="execute_advance_input" value="0">
+              <div class="mt-3 p-2 bg-light rounded border">
+                <div class="d-flex justify-content-between align-items-center">
+                  <span class="small text-muted fw-semibold">Advance Deduction:</span>
+                  <span class="fw-bold text-danger" id="execute_advance_display_amt">-₹0.00</span>
                 </div>
-                <p class="hint" id="execute_advance_hint">
-                  Previous setting was <strong>₹0</strong>
-                </p>
+                <small class="text-muted d-block mt-1" style="font-size:11px;">
+                  <i class="ri-information-line me-1"></i>Deducted from previously recorded unpaid advance (non-editable).
+                </small>
               </div>
               <div class="mt-3">
                 <label class="label-title">
@@ -4822,7 +5409,7 @@ function submitBulkDisburse() {
       <div class="modal-footer">
         <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-primary" id="execute_submit_btn">
-          <i class="ri-check-line me-1"></i> Confirm & Disburse Payout
+          <i class="ri-check-line me-1"></i> Confirm & Pay
         </button>
       </div>
     </div>
@@ -4842,7 +5429,7 @@ function submitBulkDisburse() {
           <div class="col-12">
             <div class="payout-wrapper">
               <div class="col-md-12">
-                <label class="form-label">Employee</label>
+                <label class="form-label fw-semibold">Employee *</label>
                 <select id="advance_employee_id" class="form-select select2" data-placeholder="Select Employee">
                   {% for staff in staff_members %}
                   {% if staff.status != '1' %}
@@ -4852,42 +5439,36 @@ function submitBulkDisburse() {
                 </select>
               </div>
               <div class="mt-3">
-                <label class="label-title"><i class="ri-bank-card-fill text-warning"></i> Disbursement Payment Type *</label>
-                <div class="d-grid gap-2" id="advance_payment_method">
-                  <label class="radio-card active">
-                    <input type="radio" name="adv_pay" value="Bank Transfer Wire" checked>
-                    <span><i class="ri-bank-line me-1"></i> Bank Transfer Wire</span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="adv_pay" value="Hard Cash Handout">
-                    <span><i class="ri-cash-line me-1"></i>Hard Cash Handout</span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="adv_pay" value="Instant UPI">
-                    <span><i class="ri-smartphone-line me-1"></i>Instant UPI / PhonePe</span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="adv_pay" value="Certified Paper Cheque">
-                    <span><i class="ri-edit-line me-1"></i> Certified Paper Cheque</span>
-                  </label>
+                <label class="form-label fw-semibold"><i class="ri-bank-card-fill text-warning me-1"></i> Payment Type *</label>
+                <select id="advance_payment_method" class="form-select">
+                  <option value="Bank Transfer Wire" selected>Bank Transfer Wire</option>
+                  <option value="Hard Cash Handout">Hard Cash Handout</option>
+                  <option value="Instant UPI">Instant UPI / PhonePe</option>
+                  <option value="Certified Paper Cheque">Certified Paper Cheque</option>
+                </select>
+              </div>
+              <div class="mt-3">
+                <label class="form-label fw-semibold"><i class="ri-calendar-line text-primary me-1"></i> Payment Date *</label>
+                <input type="date" id="advance_payment_date" class="form-control" value="{{ today_str }}" required>
+              </div>
+              <div class="mt-3">
+                <label class="form-label fw-semibold">Advance Amount (₹) *</label>
+                <div class="input-group">
+                  <span class="input-group-text">₹</span>
+                  <input type="number" step="0.01" min="1" max="99999" maxlength="5" id="advance_amount" class="form-control" placeholder="Enter advance amount" required oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
                 </div>
               </div>
               <div class="mt-3">
-                <label class="label-title">
-                  Advance Amount (₹)
-                </label>
-                <div class="input-icon">
-                  <span>₹</span>
-                  <input type="number" min="0" max="99999" maxlength="5" id="advance_amount" class="form-control" value="0" oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
-                </div>
+                <label class="form-label fw-semibold">Description</label>
+                <textarea id="advance_description" class="form-control" rows="2" placeholder="Optional notes..."></textarea>
               </div>
               <div class="mt-3">
-                <label class="label-title">
-                   Description
+                <label class="form-label fw-semibold d-flex align-items-center justify-content-between mb-1">
+                  <span><i class="ri-attachment-2 text-primary me-1"></i> Bill / Receipt Attachment</span>
+                  <small class="text-muted fw-normal">Optional</small>
                 </label>
-                <div class="input-icon">
-                  <textarea class="form-control" rows="3"></textarea>
-                </div>
+                <input type="file" id="advance_document_file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx">
+                <small class="text-muted" style="font-size: 11px;">Upload payment receipt, bill voucher, or transaction proof (PDF, JPG, PNG up to 10MB)</small>
               </div>
             </div>
           </div>
@@ -4925,6 +5506,74 @@ function submitBulkDisburse() {
       <div class="modal-footer border-0 pt-0 justify-content-center">
         <button type="button" class="btn btn-light btn-sm px-3" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-danger btn-sm px-3" onclick="confirmDeleteAdvance()">Void Advance</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Edit Advance Modal -->
+<div class="modal fade" id="edit_advance_modal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-md">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title fw-semibold">Edit Advance Payment</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="edit_advance_id">
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Staff Member</label>
+          <input type="text" id="edit_advance_staff_name" class="form-control bg-light" readonly disabled>
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Advance Amount (₹) *</label>
+          <div class="input-group">
+            <span class="input-group-text">₹</span>
+            <input type="number" step="0.01" min="1" max="99999" id="edit_advance_amount" class="form-control" placeholder="Enter amount" required oninput="if(this.value.length > 5) this.value = this.value.slice(0, 5); if(parseFloat(this.value) > 99999) this.value = 99999;">
+          </div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Payment Date</label>
+          <input type="date" id="edit_advance_date" class="form-control">
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold"><i class="ri-bank-card-fill text-warning me-1"></i> Payment Type *</label>
+          <select id="edit_advance_payment_method" class="form-select">
+            <option value="Bank Transfer Wire">Bank Transfer Wire</option>
+            <option value="Hard Cash Handout">Hard Cash Handout</option>
+            <option value="Instant UPI">Instant UPI / PhonePe</option>
+            <option value="Certified Paper Cheque">Certified Paper Cheque</option>
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold">Description</label>
+          <textarea id="edit_advance_description" class="form-control" rows="2" placeholder="Optional notes..."></textarea>
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold d-flex align-items-center justify-content-between mb-1">
+            <span><i class="ri-attachment-2 text-primary me-1"></i> Bill / Receipt Attachment</span>
+            <small class="text-muted fw-normal">Optional</small>
+          </label>
+          <div id="edit_advance_file_current" class="mb-2 d-none">
+            <div class="d-flex align-items-center justify-content-between bg-light p-2 rounded border">
+              <a href="#" target="_blank" id="edit_advance_file_link" class="text-primary text-truncate d-flex align-items-center gap-1 small fw-semibold" style="max-width: 280px;">
+                <i class="ri-file-text-line"></i> <span id="edit_advance_file_name">View Current Bill</span>
+              </a>
+              <button type="button" class="btn btn-xs btn-outline-danger" onclick="removeEditAdvanceFile()" title="Remove Attachment">
+                <i class="ri-delete-bin-line"></i>
+              </button>
+            </div>
+          </div>
+          <input type="file" id="edit_advance_document_file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx">
+          <input type="hidden" id="edit_advance_clear_file" value="false">
+          <small class="text-muted" style="font-size: 11px;">Upload new bill/receipt to replace existing (PDF, JPG, PNG up to 10MB)</small>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary btn-sm fw-bold px-3" onclick="submitEditAdvance()">
+          <i class="ri-save-line me-1"></i> Update Advance
+        </button>
       </div>
     </div>
   </div>
@@ -5158,36 +5807,6 @@ function submitBulkDisburse() {
 </div>
 
 
-<!-- Delete Employee Modal -->
-<div class="modal fade" id="delete_labour" tabindex="-1">
-  <div class="modal-dialog modal-dialog-centered modal-sm">
-    <div class="modal-content">
-
-      <div class="modal-header">
-        <h5 class="modal-title text-danger">Confirm Delete</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-      </div>
-
-      <div class="modal-body text-center">
-        <p class="mb-0">
-          Are you sure you want to delete
-          <strong id="deleteFarmerName">this Employee</strong>?
-        </p>
-      </div>
-
-      <div class="modal-footer justify-content-center">
-        <button type="button" class="btn btn-light" data-bs-dismiss="modal">
-          Cancel
-        </button>
-        <button type="button" class="btn btn-danger" id="confirmDeleteBtn">
-          Yes, Delete
-        </button>
-      </div>
-
-    </div>
-  </div>
-</div>
-
 <style>
 #staff_image_preview_modal {
   z-index: 109999 !important;
@@ -5237,48 +5856,67 @@ let currentExecGross = 0;
 let currentExecNet = 0;
 let currentExecPresent = 0;
 
-  // Helper to calculate daily rate based on frequency
-  function getDailyRate(rate, freq) {
-      if (freq === 'Weekly') {
-          return Math.round((rate / 6.0) * 100) / 100;
-      } else if (freq === 'Monthly') {
-          return Math.round((rate / 30.0) * 100) / 100;
+
+  window.toggleIncentiveInput = function(cb) {
+      let row = cb.closest('.payroll-row');
+      if (!row) return;
+      let wrap = row.querySelector('.row-inc-wrap');
+      let incInput = row.querySelector('.row-inc-input');
+      if (cb.checked) {
+          if (wrap) {
+              wrap.classList.remove('d-none');
+              wrap.classList.add('d-flex');
+          }
+          if (incInput) {
+              incInput.focus();
+          }
+      } else {
+          if (wrap) {
+              wrap.classList.remove('d-flex');
+              wrap.classList.add('d-none');
+          }
+          if (incInput) {
+              incInput.value = 0;
+          }
       }
-      return Math.round(rate * 100) / 100; // 'Daily'
-  }
+      updateRowNetPay(row);
+  };
 
   function updateRowNetPay(row) {
-      let rateInput = row.querySelector('.row-rate-input');
-      let advInput = row.querySelector('.row-adv-input');
+      if (!row) return;
+      let cb = row.querySelector('.payroll-row-check');
+      let incCheck = row.querySelector('.row-inc-check');
       let incInput = row.querySelector('.row-inc-input');
-      let freqSelect = row.querySelector('.row-freq-select');
-      
-      if (rateInput && (parseFloat(rateInput.value) > 99999 || rateInput.value.length > 5)) {
-          rateInput.value = Math.min(99999, parseFloat(rateInput.value) || 0);
-      }
-      if (advInput && (parseFloat(advInput.value) > 99999 || advInput.value.length > 5)) {
-          advInput.value = Math.min(99999, parseFloat(advInput.value) || 0);
-      }
+
       if (incInput && (parseFloat(incInput.value) > 99999 || incInput.value.length > 5)) {
           incInput.value = Math.min(99999, parseFloat(incInput.value) || 0);
       }
 
-      let rate = rateInput ? Math.min(99999, Math.max(0, parseFloat(rateInput.value) || 0)) : 0;
-      let inc = incInput ? Math.min(99999, Math.max(0, parseFloat(incInput.value) || 0)) : 0;
-      let present = rateInput ? (parseFloat(rateInput.dataset.present) || 0) : 0;
-      let advance = advInput ? Math.min(99999, Math.max(0, parseFloat(advInput.value) || 0)) : (rateInput ? (parseFloat(rateInput.dataset.advance) || 0) : 0);
-      let freq = freqSelect ? freqSelect.value : 'Daily';
-      
-      let dailyRate = getDailyRate(rate, freq);
-      let gross = Math.round(dailyRate * present * 100) / 100;
+      let advance = cb ? (parseFloat(cb.dataset.advance) || 0) : 0;
+      if (!cb) return;
+
+      let inc = (incCheck && incCheck.checked && incInput) ? Math.min(99999, Math.max(0, parseFloat(incInput.value) || 0)) : 0;
+
+      let gross = Number(cb.dataset.gross);
       let net = Math.max(0, Math.round((gross - advance + inc) * 100) / 100);
-      
-      row.querySelector('.row-net-pay').innerText = '₹' + net.toFixed(2);
+
+      let netPayEl = row.querySelector('.row-net-pay');
+      if (netPayEl && !row.classList.contains('opacity-50')) {
+          netPayEl.innerText = '₹' + net.toFixed(2);
+      }
+
+      let btn = row.querySelector('.execute-modal-btn');
+      if (btn) {
+          btn.dataset.net = net.toFixed(2);
+          btn.dataset.gross = gross.toFixed(2);
+          btn.dataset.advance = advance.toFixed(2);
+          btn.dataset.incentive = inc.toFixed(2);
+      }
   }
 
 document.addEventListener("DOMContentLoaded", function () {
-  // Add event listeners for inline editing on rows (instant update with max 99999 enforcement)
-  document.querySelectorAll('.row-rate-input, .row-adv-input, .row-inc-input, .row-freq-select').forEach(input => {
+  // Add event listeners for inline editing of incentives on rows
+  document.querySelectorAll('.row-inc-input').forEach(input => {
       input.addEventListener('input', function() {
           if (this.type === 'number') {
               if (this.value.length > 5) this.value = this.value.slice(0, 5);
@@ -5295,84 +5933,48 @@ document.addEventListener("DOMContentLoaded", function () {
       });
   });
 
-  // Auto-save the base rate and frequency when the user finishes editing it
-  document.querySelectorAll('.row-rate-input, .row-freq-select').forEach(input => {
-      input.addEventListener('change', function() {
-          let row = this.closest('.payroll-row');
-          let rateInput = row.querySelector('.row-rate-input');
-          let freqSelect = row.querySelector('.row-freq-select');
-          
-          let empId = rateInput.dataset.id;
-          let newRate = rateInput.value;
-          let newFreq = freqSelect ? freqSelect.value : 'Daily';
-          
-          $.ajax({
-              url: '/farmer/employee/update_employee_rate/',
-              method: 'POST',
-              data: {
-                  'employee_id': empId,
-                  'rate': newRate,
-                  'frequency': newFreq
-              },
-              success: function(res) {
-                 if(res.success) {
-                     showAppToast("Wage rate and frequency permanently saved", "success", 1000);
-                     // Also update the dataset rate and frequency on the Disburse button so it stays in sync
-                     let btn = row.querySelector('.execute-modal-btn');
-                     if(btn) {
-                         btn.dataset.rate = newRate;
-                         btn.dataset.frequency = newFreq;
-                     }
-                     updateRowNetPay(row);
-                 } else {
-                     showAppToast("Failed to save: " + res.error, "error");
-                 }
-              }
-          });
-      });
-  });
-
   document.querySelectorAll(".execute-modal-btn").forEach(btn => {
     btn.addEventListener("click", function () {
       currentExecEmpId = this.dataset.id;
       let name = this.dataset.name;
       
       let row = this.closest('.payroll-row');
-      let rowRateInput = row.querySelector('.row-rate-input');
-      let rowAdvInput = row.querySelector('.row-adv-input');
-      let rowIncInput = row.querySelector('.row-inc-input');
-      let rowFreqSelect = row.querySelector('.row-freq-select');
+      let cb = row ? row.querySelector('.payroll-row-check') : null;
+      let incCheck = row ? row.querySelector('.row-inc-check') : null;
+      let incInput = row ? row.querySelector('.row-inc-input') : null;
       
-      let rate = rowRateInput ? (parseFloat(rowRateInput.value) || 0) : parseFloat(this.dataset.rate);
-      let advance = rowAdvInput ? (parseFloat(rowAdvInput.value) || 0) : (parseFloat(this.dataset.advance) || 0);
-      let inc = rowIncInput ? (parseFloat(rowIncInput.value) || 0) : 0;
-      let freq = rowFreqSelect ? rowFreqSelect.value : (this.dataset.frequency || 'Daily');
+      let rate = parseFloat(this.dataset.rate) || (cb ? parseFloat(cb.dataset.rate) : 0);
+      let advance = parseFloat(this.dataset.advance) || (cb ? parseFloat(cb.dataset.advance) : 0);
+      let inc = (incCheck && incCheck.checked && incInput) ? (parseFloat(incInput.value) || 0) : 0;
+      let freq = this.dataset.frequency || (cb ? cb.dataset.frequency : 'Daily') || 'Daily';
       
-      let present = parseFloat(this.dataset.present);
+      let present = parseFloat(this.dataset.present) || 0;
       
-      let dailyRate = getDailyRate(rate, freq);
-      let gross = dailyRate * present;
-      let net = Math.max(0, gross - advance + inc);
+      let dailyRate = rate;
+      let gross = Number(this.dataset.gross);
+      let net = Math.max(0, Math.round((gross - advance + inc) * 100) / 100);
       
       currentExecGross = gross;
       currentExecPresent = present;
       currentExecNet = net;
 
       document.getElementById('execute_emp_name').innerText = name;
-      document.getElementById('execute_base_rate').innerText = '₹' + dailyRate.toFixed(2) + ' / Day (₹' + rate.toFixed(2) + ' / ' + freq + ')';
-      document.getElementById('execute_present_days').innerText = present + ' Days Present (' + present + ' × ₹' + dailyRate.toFixed(2) + ')';
+      document.getElementById('execute_base_rate').innerText = '₹' + dailyRate.toFixed(2) + ' / day (' + freq + ' payroll)';
+      document.getElementById('execute_present_days').innerText = present + ' Days Worked (' + present + ' × ₹' + dailyRate.toFixed(2) + ')';
       document.getElementById('execute_gross').innerText = '₹' + gross.toFixed(2);
       
-      document.getElementById('execute_advance_input').value = advance;
-      document.getElementById('execute_advance_hint').innerHTML = 'Previous setting was <strong>₹' + advance + '</strong>';
+      let advInputEl = document.getElementById('execute_advance_input');
+      if (advInputEl) advInputEl.value = advance;
+      let advDisplayEl = document.getElementById('execute_advance_display_amt');
+      if (advDisplayEl) advDisplayEl.innerText = '-₹' + advance.toFixed(2);
+      let advSummary = document.getElementById('execute_advance_summary');
+      if (advSummary) advSummary.innerText = '-₹' + advance.toFixed(2);
       
-      document.getElementById('execute_incentive_input').value = inc;
+      let incInputEl = document.getElementById('execute_incentive_input');
+      if (incInputEl) incInputEl.value = inc;
+      let incSummary = document.getElementById('execute_incentive_summary');
+      if (incSummary) incSummary.innerText = '+₹' + inc.toFixed(2);
       
-      let defaultExecRadio = document.querySelector('#execute_payment_method input[value="Bank Transfer Wire"]');
-      if (defaultExecRadio) {
-          defaultExecRadio.checked = true;
-          if (window.syncRadioCards) window.syncRadioCards(defaultExecRadio);
-      }
       
       updateNetPay();
     });
@@ -5381,10 +5983,9 @@ document.addEventListener("DOMContentLoaded", function () {
   function updateNetPay() {
       let advEl = document.getElementById('execute_advance_input');
       let incEl = document.getElementById('execute_incentive_input');
-      if (advEl && parseFloat(advEl.value) > 99999) advEl.value = 99999;
       if (incEl && parseFloat(incEl.value) > 99999) incEl.value = 99999;
 
-      let adv = advEl ? Math.min(99999, Math.max(0, parseFloat(advEl.value) || 0)) : 0;
+      let adv = advEl ? Math.max(0, Number(advEl.value)) : 0;
       let inc = incEl ? Math.min(99999, Math.max(0, parseFloat(incEl.value) || 0)) : 0;
       let newNet = Math.max(0, currentExecGross - adv + inc);
       
@@ -5400,19 +6001,19 @@ document.addEventListener("DOMContentLoaded", function () {
       document.getElementById('execute_net_pay').innerText = '₹' + newNet.toFixed(2);
   }
   
-  if (document.getElementById('execute_advance_input')) {
-      document.getElementById('execute_advance_input').addEventListener('input', updateNetPay);
-  }
   if (document.getElementById('execute_incentive_input')) {
       document.getElementById('execute_incentive_input').addEventListener('input', updateNetPay);
   }
   
   if (document.getElementById('execute_submit_btn')) {
       document.getElementById('execute_submit_btn').addEventListener('click', function() {
-          let adv = Math.min(99999, Math.max(0, parseFloat(document.getElementById('execute_advance_input').value) || 0));
+          let adv = Number(document.getElementById('execute_advance_input').value);
           let inc = Math.min(99999, Math.max(0, parseFloat(document.getElementById('execute_incentive_input').value) || 0));
-          let net = currentExecGross - adv + inc;
-          let method = document.querySelector('input[name="exec_pay"]:checked').value;
+          let net = Math.max(0, currentExecGross - adv + inc);
+          let method = document.getElementById('execute_payment_method').value;
+          const dateInput = document.getElementById('execute_payment_date');
+          if (!dateInput.reportValidity()) return;
+          const paymentDate = dateInput.value;
           
           $.ajax({
               url: '/farmer/employee/execute_paycheck/',
@@ -5424,17 +6025,20 @@ document.addEventListener("DOMContentLoaded", function () {
                   'method': method,
                   'net_pay': net,
                   'gross': currentExecGross,
-                  'present': currentExecPresent
+                  'present': currentExecPresent,
+                  'payment_date': paymentDate,
+        'from_date': '{{ payroll_from_date }}',
+                  'to_date': '{{ payroll_to_date }}'
               },
               success: function(res) {
                  if(res.success) {
                      let closeBtn = document.querySelector('#execute_paycheck_modal .btn-close');
                      if (closeBtn) closeBtn.click();
                      
-                     showAppToast("Paycheck executed successfully", "success", 1500);
+                     showAppToast("Pay executed successfully", "success", 1500);
                      setTimeout(() => location.reload(), 1500);
                  } else {
-                     showAppToast(res.error || "Failed to execute paycheck", "error");
+                     showAppToast(res.error || "Failed to execute pay", "error");
                  }
               }
           });
@@ -5486,27 +6090,140 @@ document.addEventListener("DOMContentLoaded", function () {
   });
 
   $('#add_advance_amount').on('show.bs.modal', function () {
-      let defaultRadio = document.querySelector('#advance_payment_method input[value="Bank Transfer Wire"]') || document.querySelector('#advance_payment_method input[type="radio"]');
-      if (defaultRadio) {
-          defaultRadio.checked = true;
-          window.syncRadioCards(defaultRadio);
-      }
+      let methodSelect = document.getElementById('advance_payment_method');
+      if (methodSelect) methodSelect.value = 'Bank Transfer Wire';
+      let dateInput = document.getElementById('advance_payment_date');
+      if (dateInput) dateInput.value = '{{ today_str }}';
+      let amtInput = document.getElementById('advance_amount');
+      if (amtInput) amtInput.value = '';
+      let descInput = document.getElementById('advance_description');
+      if (descInput) descInput.value = '';
+      let fileInput = document.getElementById('advance_document_file');
+      if (fileInput) fileInput.value = '';
   });
 
-  $('#bulk_disburse_modal').on('show.bs.modal', function () {
-      let defaultRadio = document.querySelector('#bulk_payment_method input[value="Bank Transfer Wire"]') || document.querySelector('#bulk_payment_method input[type="radio"]');
-      if (defaultRadio) {
-          defaultRadio.checked = true;
-          window.syncRadioCards(defaultRadio);
-      }
+  $('#edit_advance_modal').on('show.bs.modal', function () {
+      // nothing needed for radio sync
   });
 });
 
+function openEditAdvanceModal(advId, staffName, amount, method, dateStr, description, fileUrl, fileName) {
+    document.getElementById('edit_advance_id').value = advId;
+    document.getElementById('edit_advance_staff_name').value = staffName;
+    document.getElementById('edit_advance_amount').value = parseFloat(amount).toFixed(2);
+    document.getElementById('edit_advance_date').value = dateStr || '';
+    let methodSelect = document.getElementById('edit_advance_payment_method');
+    if (methodSelect && method) {
+        methodSelect.value = method;
+    }
+    let descInput = document.getElementById('edit_advance_description');
+    if (descInput) {
+        descInput.value = description || '';
+    }
+    let currentFileBox = document.getElementById('edit_advance_file_current');
+    let currentFileLink = document.getElementById('edit_advance_file_link');
+    let currentFileName = document.getElementById('edit_advance_file_name');
+    let clearFileInput = document.getElementById('edit_advance_clear_file');
+    let fileInput = document.getElementById('edit_advance_document_file');
+    if (fileInput) fileInput.value = '';
+    if (clearFileInput) clearFileInput.value = 'false';
+
+    if (currentFileBox && currentFileLink && currentFileName) {
+        if (fileUrl) {
+            currentFileBox.classList.remove('d-none');
+            currentFileLink.href = fileUrl;
+            currentFileName.textContent = fileName || 'View Attached Bill';
+        } else {
+            currentFileBox.classList.add('d-none');
+            currentFileLink.href = '#';
+            currentFileName.textContent = '';
+        }
+    }
+    var modal = new bootstrap.Modal(document.getElementById('edit_advance_modal'));
+    modal.show();
+}
+
+function removeEditAdvanceFile() {
+    let currentFileBox = document.getElementById('edit_advance_file_current');
+    let clearFileInput = document.getElementById('edit_advance_clear_file');
+    let fileInput = document.getElementById('edit_advance_document_file');
+    if (currentFileBox) currentFileBox.classList.add('d-none');
+    if (clearFileInput) clearFileInput.value = 'true';
+    if (fileInput) fileInput.value = '';
+}
+
+function submitEditAdvance() {
+    let advId = document.getElementById('edit_advance_id').value;
+    let amount = document.getElementById('edit_advance_amount').value;
+    let dateVal = document.getElementById('edit_advance_date').value;
+    let methodSelect = document.getElementById('edit_advance_payment_method');
+    let method = methodSelect ? methodSelect.value : 'Bank Transfer Wire';
+    let descInput = document.getElementById('edit_advance_description');
+    let desc = descInput ? descInput.value : '';
+    let fileInput = document.getElementById('edit_advance_document_file');
+    let clearFileInput = document.getElementById('edit_advance_clear_file');
+    let clearVal = clearFileInput ? clearFileInput.value : 'false';
+
+    if (!amount || parseFloat(amount) <= 0) {
+        showAppToast("Please enter an advance amount greater than 0", "error");
+        return;
+    }
+    if (parseFloat(amount) > 99999) {
+        showAppToast("Maximum advance amount allowed is ₹99,999", "error");
+        return;
+    }
+    if (fileInput && fileInput.files[0] && fileInput.files[0].size > 10 * 1024 * 1024) {
+        showAppToast("Attachment file size must be less than 10MB", "error");
+        return;
+    }
+
+    localStorage.setItem('activeFarmerTab', '#employee_advance');
+
+    let formData = new FormData();
+    formData.append('advance_id', advId);
+    formData.append('amount', amount);
+    formData.append('method', method);
+    formData.append('date', dateVal);
+    formData.append('description', desc);
+    formData.append('clear_document', clearVal);
+    if (fileInput && fileInput.files[0]) {
+        formData.append('document_file', fileInput.files[0]);
+    }
+    formData.append('csrfmiddlewaretoken', '{{ csrf_token }}');
+
+    $.ajax({
+        url: '{% url "edit_advance" %}',
+        method: 'POST',
+        data: formData,
+        processData: false,
+        contentType: false,
+        success: function(res) {
+            if (res.success) {
+                let modalEl = document.getElementById('edit_advance_modal');
+                let modal = bootstrap.Modal.getInstance(modalEl);
+                if (modal) modal.hide();
+                showAppToast("Advance updated successfully", "success", 1500);
+                setTimeout(() => location.reload(), 1200);
+            } else {
+                showAppToast(res.error || "Failed to update advance", "error");
+            }
+        },
+        error: function() {
+            showAppToast("An error occurred while updating advance", "error");
+        }
+    });
+}
+
 function submitAdvance() {
     let empId = document.getElementById('advance_employee_id').value;
-    let methodRadio = document.querySelector('input[name="adv_pay"]:checked');
-    let method = methodRadio ? methodRadio.value : 'Bank Transfer Wire';
+    let methodSelect = document.getElementById('advance_payment_method');
+    let method = methodSelect ? methodSelect.value : 'Bank Transfer Wire';
     let amount = document.getElementById('advance_amount').value;
+    let dateInput = document.getElementById('advance_payment_date');
+    let dateVal = dateInput ? dateInput.value : '';
+    let descInput = document.getElementById('advance_description');
+    let desc = descInput ? descInput.value : '';
+    let fileInput = document.getElementById('advance_document_file');
 
     if (!empId) {
         showAppToast("Please select an employee", "error");
@@ -5523,18 +6240,31 @@ function submitAdvance() {
         return;
     }
 
+    if (fileInput && fileInput.files[0] && fileInput.files[0].size > 10 * 1024 * 1024) {
+        showAppToast("Attachment file size must be less than 10MB", "error");
+        return;
+    }
+
     // Set active tab so reload returns to advance tab
     localStorage.setItem('activeFarmerTab', '#employee_advance');
+
+    let formData = new FormData();
+    formData.append('employee_id', empId);
+    formData.append('method', method);
+    formData.append('amount', amount);
+    formData.append('date', dateVal);
+    formData.append('description', desc);
+    if (fileInput && fileInput.files[0]) {
+        formData.append('document_file', fileInput.files[0]);
+    }
+    formData.append('csrfmiddlewaretoken', '{{ csrf_token }}');
 
     $.ajax({
           url: '{% url "add_advance" %}',
           method: 'POST',
-          data: {
-              'employee_id': empId,
-              'method': method,
-              'amount': amount,
-              'csrfmiddlewaretoken': '{{ csrf_token }}'
-          },
+          data: formData,
+          processData: false,
+          contentType: false,
           success: function(res) {
              if(res.success) {
                  let closeBtn = document.querySelector('#add_advance_amount .btn-close');
@@ -5683,27 +6413,24 @@ var currentPaymentHistoryStaffName = '';
 function switchPHTab(tab) {
     var btnPayouts = document.getElementById('ph_tab_payouts_btn');
     var btnAdvances = document.getElementById('ph_tab_advances_btn');
+    var btnPending = document.getElementById('ph_tab_pending_btn');
     var panePayouts = document.getElementById('ph_tab_payouts');
     var paneAdvances = document.getElementById('ph_tab_advances');
-    
+    var panePending = document.getElementById('ph_tab_pending');
+
+    // Reset all
+    [btnPayouts, btnAdvances, btnPending].forEach(function(b) { if (b) b.classList.remove('active'); });
+    [panePayouts, paneAdvances, panePending].forEach(function(p) { if (p) p.classList.remove('show', 'active'); });
+
     if (tab === 'payouts') {
         if (btnPayouts) btnPayouts.classList.add('active');
-        if (btnAdvances) btnAdvances.classList.remove('active');
-        if (panePayouts) {
-            panePayouts.classList.add('show', 'active');
-        }
-        if (paneAdvances) {
-            paneAdvances.classList.remove('show', 'active');
-        }
-    } else {
+        if (panePayouts) panePayouts.classList.add('show', 'active');
+    } else if (tab === 'advances') {
         if (btnAdvances) btnAdvances.classList.add('active');
-        if (btnPayouts) btnPayouts.classList.remove('active');
-        if (paneAdvances) {
-            paneAdvances.classList.add('show', 'active');
-        }
-        if (panePayouts) {
-            panePayouts.classList.remove('show', 'active');
-        }
+        if (paneAdvances) paneAdvances.classList.add('show', 'active');
+    } else if (tab === 'pending') {
+        if (btnPending) btnPending.classList.add('active');
+        if (panePending) panePending.classList.add('show', 'active');
     }
 }
 
@@ -5784,6 +6511,7 @@ function renderStaffPaymentHistory(data) {
     var summary = data.summary || {};
     var advances = data.advances || [];
     var payrolls = data.payrolls || [];
+    var pendingPayouts = data.pending_payouts || [];
 
     // Staff Banner
     document.getElementById('ph_staff_subtitle').innerText = staff.name + ' (EMP-#' + staff.id + ')';
@@ -5828,8 +6556,15 @@ function renderStaffPaymentHistory(data) {
 
     document.getElementById('ph_kpi_pending_advance').innerText = '₹' + Number(summary.pending_advance || 0).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
+    // Pending Payout KPI card
+    var pendingPayAmt = summary.pending_payout_amount || 0;
+    var pendingPayCnt = summary.pending_payout_count || 0;
+    document.getElementById('ph_kpi_pending_payout_amount').innerText = '₹' + Number(pendingPayAmt).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    document.getElementById('ph_kpi_pending_payout_count').innerText = pendingPayCnt + (pendingPayCnt === 1 ? ' Day' : ' Days');
+
     document.getElementById('ph_badge_payout_count').innerText = summary.payroll_count || 0;
     document.getElementById('ph_badge_advance_count').innerText = summary.advance_count || 0;
+    document.getElementById('ph_badge_pending_count').innerText = pendingPayCnt;
 
     // Render Paychecks Tab
     var payoutsList = document.getElementById('ph_payouts_list');
@@ -5914,6 +6649,54 @@ function renderStaffPaymentHistory(data) {
             </div>`;
         });
         advList.innerHTML = aHtml;
+    }
+
+    // Render Pending Payouts Tab
+    var pendingList = document.getElementById('ph_pending_list');
+    var pendingEmpty = document.getElementById('ph_pending_empty');
+    var pendingSummaryBanner = document.getElementById('ph_pending_summary_banner');
+    var pendingTotalBanner = document.getElementById('ph_pending_total_banner');
+
+    if (pendingPayouts.length === 0) {
+        if (pendingList) pendingList.innerHTML = '';
+        if (pendingEmpty) pendingEmpty.classList.remove('d-none');
+        if (pendingSummaryBanner) pendingSummaryBanner.classList.add('d-none');
+    } else {
+        if (pendingEmpty) pendingEmpty.classList.add('d-none');
+        if (pendingSummaryBanner) {
+            pendingSummaryBanner.classList.remove('d-none');
+            if (pendingTotalBanner) pendingTotalBanner.innerText = '₹' + Number(summary.pending_payout_amount || 0).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        }
+        var pndHtml = '';
+        pendingPayouts.forEach(function(att) {
+            var statusLabel = att.status === 'P' ? 'Present' : att.status === 'H' ? 'Half Day' : att.status;
+            var statusColor = att.status === 'P' ? '#16A34A' : '#D97706';
+            var statusBg = att.status === 'P' ? '#ECFDF5' : '#FFFBEB';
+            var statusBorder = att.status === 'P' ? '#BBF7D0' : '#FDE68A';
+            var daysText = att.days_value === 1 ? 'Full Day' : 'Half Day (0.5)';
+            pndHtml += `
+            <div class="rounded-3 border p-3 d-flex align-items-center justify-content-between" style="background: #fff; border-color: #E2E8F0 !important;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width: 38px; height: 38px; background: ${statusBg}; color: ${statusColor}; border: 1px solid ${statusBorder};">
+                        <i class="ri-calendar-check-line fs-5"></i>
+                    </div>
+                    <div>
+                        <div class="fw-bold text-dark" style="font-size: 13px;">${att.date}</div>
+                        <div class="d-flex align-items-center gap-2 mt-1">
+                            <span class="badge rounded-pill px-2 py-1" style="background:${statusBg}; color:${statusColor}; border:1px solid ${statusBorder}; font-size:10px;">
+                                ${statusLabel}
+                            </span>
+                            <small class="text-muted" style="font-size: 11px;">${daysText}</small>
+                        </div>
+                    </div>
+                </div>
+                <div class="text-end">
+                    <div class="fw-bold" style="font-size: 1rem; color: #1D4ED8;">₹${Number(att.earned).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</div>
+                    <small class="text-muted fw-semibold" style="font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.3px;">Unpaid</small>
+                </div>
+            </div>`;
+        });
+        if (pendingList) pendingList.innerHTML = pndHtml;
     }
 }
 </script>

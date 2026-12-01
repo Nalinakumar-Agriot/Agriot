@@ -18,6 +18,8 @@ class Profile(models.Model):
     mobile_number = models.CharField(max_length=25, unique=True, blank=True, null=True)
     profile_image = models.ImageField(upload_to='profiles/', blank=True, null=True)
     
+    drawer_tabs = models.JSONField(default=dict, blank=True)
+
     # Farmer specific fields
     farmer_type = models.CharField(max_length=20, default='individual', blank=True, null=True)
     company_name = models.CharField(max_length=255, blank=True, null=True)

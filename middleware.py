@@ -1,8 +1,131 @@
 from django.shortcuts import redirect
+from auth.portals import admin_can_access, is_admin_user, is_primary_admin
 
 class RoleRedirectMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
+
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        if not request.user.is_authenticated:
+            return None
+        if view_func.__module__ == 'apps.superadmin.views':
+            exempt = {'login_view', 'logout_view', 'update_my_profile', 'forgot_password', 'verify_otp', 'reset_password', 'ajax_quick_list_master_items'}
+            if view_func.__name__ in exempt:
+                return None
+            permission = self._admin_permission_for_path(request.path)
+            if permission == '__primary__' and not is_primary_admin(request.user):
+                return self._admin_denied(request)
+            if permission and permission != '__primary__' and not admin_can_access(request.user, permission):
+                return self._admin_denied(request)
+            return None
+        if not (view_func.__module__ == 'apps.farmer.views' or view_func.__module__.startswith('apps.farmer.')):
+            return None
+        if is_admin_user(request.user):
+            return redirect('superadmin-dashboard')
+        if view_func.__name__ in {
+            'login_view', 'otp_verify', 'resend_login_otp', 'farmer_logout',
+            'select_workspace_view', 'switch_workspace_view', 'farmer_register',
+            'share_document_view',
+        } or view_func.__name__.startswith('register_'):
+            return None
+        from apps.farmer.workspaces import resolve_workspace
+        profile, staff = resolve_workspace(request)
+        if profile is None:
+            for key in ('active_role', 'active_farmer_id', 'active_staff_id'):
+                request.session.pop(key, None)
+            return redirect('select-workspace')
+        if not request.session.get('active_role'):
+            request.session['active_role'] = 'manager' if staff else 'farmer'
+            request.session['active_farmer_id'] = profile.pk
+            request.session['active_staff_id'] = staff.pk if staff else None
+        module = self._module_for_path(request.path)
+        if module:
+            from apps.farmer.access import can_access_module, denied_module_response
+            allowed_modules = module if isinstance(module, (tuple, list, set)) else (module,)
+            if not any(can_access_module(request, mod) for mod in allowed_modules):
+                return denied_module_response(request, allowed_modules[0])
+        return None
+
+    @staticmethod
+    def _module_for_path(path):
+        if not path:
+            return None
+        path = path.lower().strip()
+        if path.startswith('/farmer/'):
+            path = path[len('/farmer'):]
+        elif path == '/farmer':
+            path = '/'
+        if not path.startswith('/'):
+            path = '/' + path
+        clean_path = path if path.endswith('/') else (path + '/')
+
+        if clean_path.startswith('/documents/share/'):
+            return None
+
+        path_modules = (
+            ('/dashboard/', 'Dashboard'),
+            ('/employee/', 'Employee'),
+            ('/users/add/', ('Employee', 'Users Management')),
+            ('/users/update/', ('Employee', 'Users Management')),
+            ('/users/delete/', ('Employee', 'Users Management')),
+            ('/users/check_mobile/', ('Employee', 'Users Management')),
+            ('/users/quick_add_designation/', ('Employee', 'Users Management')),
+            ('/users/quick_add_document_type/', ('Employee', 'Users Management')),
+            ('/users/', 'Users Management'),
+            ('/farms/', 'Farms'),
+            ('/manage_task/', 'Task'),
+            ('/tasks/', 'Task'),
+            ('/manage_market/', 'Market & Resources Hub'),
+            ('/financials_sales/', 'Sales'),
+            ('/sales/', 'Sales'),
+            ('/customer/', 'Sales'),
+            ('/vendor/', 'Sales'),
+            ('/upcoming_payments/', 'Sales'),
+            ('/expenses/', 'Expenses'),
+            ('/inventory/', 'Inventory'),
+            ('/consumption/', 'Inventory'),
+            ('/outstanding/', 'Expenses'),
+            ('/reports/', 'Reports'),
+            ('/guidelines/', 'Smart Farming Guide'),
+            ('/documents/', 'My Documents'),
+        )
+        return next((module for prefix, module in path_modules if clean_path.startswith(prefix)), None)
+
+    @staticmethod
+    def _admin_permission_for_path(path):
+        path = path.lower().replace('/admin-panel/', '/admin/')
+        path_permissions = (
+            ('/admin/dashboard/', 'Dashboards'), ('/admin/farmers/', 'Farmers Management'),
+            ('/admin/activation-requests', 'Farmers Management'),
+            ('/admin/market', 'Market Management'), ('/admin/schedule', 'Schedule Management'),
+            ('/admin/nearby', 'Near By Locations'), ('/admin/workers', 'Workers Availability'),
+            ('/admin/rentals', 'Rental Availability'), ('/admin/guidelines', 'Guidelines Management'),
+            ('/admin/documents', 'Documents'), ('/admin/users', 'Users Management'),
+            ('/admin/reports', 'Reports'), ('/admin/general_settings', 'Settings'),
+            ('/admin/integrations', 'Settings'), ('/admin/state_settings', 'Settings'),
+            ('/admin/city_settings', 'Settings'), ('/admin/taluk_settings', 'Settings'),
+            ('/admin/ajax/', 'Settings'), ('/admin/product_', 'Settings'),
+            ('/admin/soil_', 'Settings'), ('/admin/crop_', 'Settings'),
+            ('/admin/sales_deduction', 'Settings'), ('/admin/schedule_activity', 'Settings'),
+            ('/admin/location_category', 'Settings'), ('/admin/man_power', 'Settings'),
+            ('/admin/guideline_category', 'Settings'), ('/admin/document_', 'Settings'),
+            ('/admin/inventory_', 'Settings'), ('/admin/storage_', 'Settings'),
+            ('/admin/harvesting_', 'Settings'), ('/admin/hardware_', 'Settings'),
+            ('/admin/expense_', 'Settings'), ('/admin/designation', 'Settings'),
+            ('/admin/customer_type', 'Settings'), ('/admin/task_', 'Settings'),
+            ('/admin/irrigation_', 'Settings'), ('/admin/water_', 'Settings'),
+            ('/admin/electricity_', 'Settings'), ('/admin/farming_', 'Settings'),
+            ('/admin/fencing_', 'Settings'), ('/admin/maintenance_', 'Settings'),
+            ('/admin/health_', 'Settings'),
+            ('/admin/packages', '__primary__'), ('/admin/subscriptions', '__primary__'),
+        )
+        return next((permission for prefix, permission in path_permissions if path.startswith(prefix)), '__primary__')
+
+    @staticmethod
+    def _admin_denied(request):
+        from django.contrib import messages
+        messages.error(request, 'You do not have permission to access this administration module.')
+        return redirect('superadmin-dashboard')
 
     def __call__(self, request):
         path = request.path
@@ -16,8 +139,23 @@ class RoleRedirectMiddleware:
         if request.user.is_authenticated:
             request.user._current_request = request
 
+            # Farmer deactivation revokes the owner session, not other manager roles.
+            from apps.farmer.workspaces import farmer_is_inactive
+            profile = getattr(request.user, 'profile', None)
+            if (not is_admin_user(request.user) and profile
+                    and profile.role == 'farmer' and farmer_is_inactive(profile)
+                    and request.session.get('active_role') == 'farmer'):
+                from django.contrib.auth import logout
+                logout(request)
+                request.session['inactive_farmer_message'] = (
+                    'Your farmer account is inactive. Please contact your administrator.'
+                )
+                return redirect('farmer-login')
+
             is_farmer_portal_user = False
-            if hasattr(request.user, 'staff_profile') and request.user.staff_profile:
+            if is_admin_user(request.user):
+                is_farmer_portal_user = False
+            elif request.user.staff_assignments.exists():
                 is_farmer_portal_user = True
             elif hasattr(request.user, 'profile') and request.user.profile.role in ['farmer', 'staff']:
                 is_farmer_portal_user = True
@@ -68,7 +206,7 @@ class RoleRedirectMiddleware:
                     ]
                     if not any(path.startswith(ep) for ep in exempt_paths):
                         from apps.farmer.views import get_farmer_profile
-                        profile = get_farmer_profile(request.user)
+                        profile = get_farmer_profile(request)
                         if not profile:
                             profile = getattr(request.user, 'profile', None)
                         if profile:

@@ -92,6 +92,7 @@ urlpatterns = [
     path('ajax/get-states/', views.ajax_get_states, name="ajax_get_states"),
     path('ajax/get-cities/', views.ajax_get_cities, name="ajax_get_cities"),
     path('ajax/get-taluks/', views.ajax_get_taluks, name="ajax_get_taluks"),
+    path('ajax/quick-list-master-items/', views.ajax_quick_list_master_items, name="ajax_quick_list_master_items"),
     path('product_unit/', views.product_unit, name="product_unit"),
     path('soil_type/', views.soil_type, name="soil_type"),
     path('crop_type/', views.crop_type, name="crop_type"),

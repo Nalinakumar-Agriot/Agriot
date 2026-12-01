@@ -1,13 +1,16 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from apps.farmer import api_views as farmer_api_views
+from apps.farmer.subscription_permissions import apply_subscription_create_permission
 from apps.farmer.api_views import (
     FarmerRegistrationAPIView, FarmerRegistrationVerifyOTPAPIView,
     FarmerSendOTPAPIView, FarmerVerifyOTPAPIView, FarmerProfileAPIView,
+    DrawerTabPreferencesAPIView,
     FarmerLogoutAPIView, FarmerSubscriptionAPIView, FarmerSubscriptionHistoryAPIView, 
     FarmerAvailableAcresAPIView,
     FarmerSwitchPlanAPIView, FarmerVerifyPaymentAPIView,
     ManagerPermissionsAPIView,
-    PackageListAPIView, FarmListCreateAPIView,
+    PackageListAPIView, FarmListCreateAPIView, ActiveFarmsDropdownAPIView,
     FarmRetrieveUpdateDestroyAPIView, FarmDashboardAPIView, MobileDashboardAPIView,
     MobileDashboardOverviewAPIView, MobileDashboardAnalyticsAPIView,
     MobileDashboardOperationsAPIView, MobileDashboardMarketAPIView,
@@ -23,6 +26,7 @@ from apps.farmer.api_views import (
     CropBlueprintViewSet, BlueprintStageViewSet, GuidelineViewSet, GuidelineCategoryViewSet,
     ConsumptionViewSet, FarmExpenseViewSet,
     InventoryDropdownAPIView, ExpenseDropdownAPIView, DesignationAPIView, QuickAddDesignationAPIView,
+    StaffFormOptionsAPIView, QuickAddStaffDocumentTypeAPIView,
     ServiceClassListAPIView, QuickAddServiceClassAPIView, WorkTypeListAPIView, QuickAddWorkTypeAPIView,
     QuickAddCropAPIView, QuickAddSoilTypeAPIView, QuickAddIrrigationTypeAPIView,
     QuickAddWaterSourceAPIView, QuickAddElectricityTypeAPIView, QuickAddFarmingTypeAPIView,
@@ -54,6 +58,8 @@ from apps.farmer.api_views import (
     AvailableProfilesAPIView, SwitchProfileAPIView,
     HarvestStockListAPIView, RecordCropLossAPIView, HarvestLossHistoryAPIView,
 )
+
+apply_subscription_create_permission(farmer_api_views)
 
 router = DefaultRouter()
 # ── Farms & Crops ──
@@ -119,6 +125,7 @@ urlpatterns = [
     path('switch-profile/', SwitchProfileAPIView.as_view(), name='api-farmer-switch-profile'),
     # Profile
     path('profile/', FarmerProfileAPIView.as_view(), name='api-farmer-profile'),
+    path('drawer-tabs/', DrawerTabPreferencesAPIView.as_view(), name='api-farmer-drawer-tabs'),
     path('subscription/', FarmerSubscriptionAPIView.as_view(), name='api-farmer-subscription'),
     path('subscription/available-acres/', FarmerAvailableAcresAPIView.as_view(), name='api-farmer-available-acres'),
     path('subscription/history/', FarmerSubscriptionHistoryAPIView.as_view(), name='api-farmer-subscription-history'),
@@ -126,6 +133,7 @@ urlpatterns = [
     path('subscription/verify-payment/', FarmerVerifyPaymentAPIView.as_view(), name='api-farmer-verify-payment'),
     path('packages/', PackageListAPIView.as_view(), name='api-farmer-packages'),
     # Farms
+    path('dropdowns/active-farms/', ActiveFarmsDropdownAPIView.as_view(), name='api-farmer-active-farms'),
     path('farms/', FarmListCreateAPIView.as_view(), name='api-farmer-farms'),
     path('farms/<int:pk>/', FarmRetrieveUpdateDestroyAPIView.as_view(), name='api-farmer-farm-detail'),
     path('farms/<int:pk>/dashboard/', FarmDashboardAPIView.as_view(), name='api-farmer-farm-dashboard'),
@@ -161,6 +169,8 @@ urlpatterns = [
     path('sales/summary/', LedgerTransactionViewSet.as_view({'get': 'summary'}), name='api-farmer-sales-summary'),
     path('dropdowns/designations/', DesignationAPIView.as_view(), name='api-farmer-designations'),
     path('dropdowns/quick-add-designation/', QuickAddDesignationAPIView.as_view(), name='api-farmer-quick-add-designation'),
+    path('dropdowns/staff-form-options/', StaffFormOptionsAPIView.as_view(), name='api-farmer-staff-form-options'),
+    path('dropdowns/quick-add-staff-document-type/', QuickAddStaffDocumentTypeAPIView.as_view(), name='api-farmer-quick-add-staff-document-type'),
     path('dropdowns/service-classes/', ServiceClassListAPIView.as_view(), name='api-farmer-service-classes'),
     path('dropdowns/quick-add-service-class/', QuickAddServiceClassAPIView.as_view(), name='api-farmer-quick-add-service-class'),
     path('dropdowns/work-types/', WorkTypeListAPIView.as_view(), name='api-farmer-work-types'),

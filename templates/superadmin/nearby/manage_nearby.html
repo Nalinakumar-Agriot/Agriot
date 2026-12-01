@@ -417,7 +417,8 @@ async function deleteQuickServiceClass(name, id) {
             });
             renderQuickServiceClassList();
         } else {
-            alert(data.error || 'Failed to delete service class');
+            if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete service class');
+            else alert(data.error || 'Failed to delete service class');
         }
     })
     .catch(err => {

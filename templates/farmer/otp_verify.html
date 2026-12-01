@@ -78,14 +78,18 @@
                   {% endif %}
                 </div>
                 <div>
-                  <div class="d-flex align-items-center gap-2">
+                  <div class="d-flex align-items-center gap-2 flex-wrap">
                     <h6 class="mb-0 fw-bold text-dark">{{ ws.title }}</h6>
-                    <span class="badge {% if ws.type == 'farmer' %}bg-success{% else %}bg-warning text-dark{% endif %} rounded-pill" style="font-size: 10px;">
-                      {{ ws.badge }}
+                    <span class="badge {% if ws.type == 'farmer' %}bg-success text-white{% else %}bg-warning text-dark{% endif %} rounded-pill px-2 py-0.5" style="font-size: 10px;">
+                      {{ ws.role_badge|default:ws.badge }}
                     </span>
                   </div>
                   <div class="text-muted small mt-1">
-                    <i class="ri-briefcase-line me-1"></i>{{ ws.role_label }}
+                    {% if ws.type == 'manager' and ws.owner_name %}
+                      <i class="ri-user-line me-1 text-warning"></i>Under Farmer: <strong class="text-dark fw-semibold">{{ ws.owner_name }}</strong>
+                    {% else %}
+                      <i class="ri-briefcase-line me-1"></i>{{ ws.role_label }}
+                    {% endif %}
                     {% if ws.location %}&bull; <i class="ri-map-pin-line ms-1 me-1"></i>{{ ws.location }}{% endif %}
                   </div>
                 </div>

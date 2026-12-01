@@ -220,7 +220,7 @@ document.addEventListener('click', function (e) {
                                 {{ vendor.vendor_name }}
                                 </span>
                                 <small class="text-muted">
-                                <i class="ri-phone-line me-1"></i>+91 {{ vendor.mobile_number|default:"-" }}
+                                <i class="ri-phone-line me-1"></i>{{ vendor.mobile_number|default:"-" }}
                                 </small>
                             </div>
                         </td>
@@ -653,12 +653,15 @@ document.addEventListener('click', function (e) {
                     <td>
                         {% if transaction.amount < 0 or transaction.tags == 'Outflow' or transaction.status == 'Paid' or transaction.status == 'Cost' %}
                           <span class="fw-semibold text-danger">
-                            -₹{% if transaction.amount < 0 %}{{ transaction.amount|stringformat:"s"|slice:"1:" }}{% else %}{{ transaction.amount|floatformat:2 }}{% endif %}
+                            -₹{{ transaction.paid_amount|floatformat:2 }}
                           </span>
                         {% else %}
                           <span class="fw-semibold text-success">
-                            +₹{% if transaction.amount < 0 %}{{ transaction.amount|stringformat:"s"|slice:"1:" }}{% else %}{{ transaction.amount|floatformat:2 }}{% endif %}
+                            +₹{{ transaction.paid_amount|floatformat:2 }}
                           </span>
+                        {% endif %}
+                        {% if transaction.balance_due and transaction.balance_due > 0 %}
+                          <div class="text-muted" style="font-size: 11px;">Total: ₹{{ transaction.actual_price|floatformat:2 }} · Due: ₹{{ transaction.balance_due|floatformat:2 }}</div>
                         {% endif %}
                     </td>
                 </tr>

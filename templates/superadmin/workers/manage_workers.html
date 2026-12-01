@@ -343,7 +343,8 @@ async function deleteQuickDesignation(name) {
             });
             renderQuickDesignationList();
         } else {
-            alert(data.error || 'Failed to delete designation');
+            if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete designation');
+            else alert(data.error || 'Failed to delete designation');
         }
     });
 }
@@ -504,7 +505,8 @@ async function deleteQuickSkill(name) {
             });
             renderQuickSkillList();
         } else {
-            alert(data.error || 'Failed to delete skill');
+            if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete skill');
+            else alert(data.error || 'Failed to delete skill');
         }
     });
 }
@@ -665,7 +667,8 @@ async function deleteQuickUnit(name) {
             });
             renderQuickUnitList();
         } else {
-            alert(data.error || 'Failed to delete unit');
+            if (typeof window.showQuickDeleteError === 'function') window.showQuickDeleteError(data.error || 'Failed to delete unit');
+            else alert(data.error || 'Failed to delete unit');
         }
     });
 }

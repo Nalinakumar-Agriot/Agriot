@@ -877,6 +877,8 @@ def complete_farmer_subscription_payment(
     is_renewal=False,
     mobile_number='',
     request=None,
+    keep_farm_ids=None,
+    keep_crop_ids=None,
 ):
     """
     Verifies Razorpay signature / zero-cost eligibility, prevents duplicate activation,
@@ -1022,6 +1024,17 @@ def complete_farmer_subscription_payment(
                 end_date=end_date,
             )
 
+        # Enforce downgrade farm/crop limits or re-enable downgrade-inactivated items on upgrade
+        try:
+            apply_package_farm_crop_limits(
+                farmer_profile=farmer_profile,
+                target_package=target_package,
+                keep_farm_ids=keep_farm_ids,
+                keep_crop_ids=keep_crop_ids,
+            )
+        except Exception as e:
+            print(f'[Package Limit Sync Error]: {e}')
+
     try:
         if farmer_profile.email:
             from apps.superadmin.email_utils import send_renewal_email, send_package_purchase_email
@@ -1035,4 +1048,347 @@ def complete_farmer_subscription_payment(
         print(f'[Email Trigger Error in complete_farmer_subscription_payment]: {e}')
 
     return True, '', subscription, False
+
+
+def _parse_numeric_limit(raw_val, as_float=False):
+    import re
+    if raw_val is None:
+        return None
+    s = str(raw_val).strip().lower()
+    if not s or 'unlimited' in s:
+        return None
+    m = re.search(r'[\d\.]+' if as_float else r'\d+', s)
+    if not m:
+        return None
+    try:
+        return float(m.group()) if as_float else int(m.group())
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_package_limits(package):
+    if not package:
+        return {'max_lands': None, 'max_crops': None, 'max_acres': None, 'max_users': None}
+    return {
+        'max_lands': _parse_numeric_limit(package.my_land, as_float=False),
+        'max_crops': _parse_numeric_limit(package.my_crop, as_float=False),
+        'max_acres': _parse_numeric_limit(package.max_acre_support, as_float=True),
+        'max_users': _parse_numeric_limit(package.my_users, as_float=False),
+    }
+
+
+def _parse_farm_area(raw_area):
+    import re
+    if raw_area is None:
+        return 0.0
+    m = re.search(r'[\d\.]+', str(raw_area))
+    if not m:
+        return 0.0
+    try:
+        return float(m.group())
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def check_package_downgrade_requirements(farmer_profile, target_package):
+    """
+    Checks whether switching to `target_package` requires the farmer to choose
+    which active farms and crops to keep active (because the target package has
+    lower farm, crop, or acre limits than currently active records).
+    """
+    from apps.farmer.models import Farm, CropSplit, FarmerStaff
+
+    limits = parse_package_limits(target_package)
+    max_lands = limits['max_lands']
+    max_crops = limits['max_crops']
+    max_acres = limits['max_acres']
+    max_users = limits.get('max_users')
+
+    active_farms = list(
+        Farm.objects.filter(farmer=farmer_profile)
+        .exclude(health_indicator='Inactive')
+        .exclude(notes__icontains='[INACTIVE]')
+        .order_by('id')
+    )
+    active_farm_ids = {f.id for f in active_farms}
+    active_crops = list(
+        CropSplit.objects.filter(farm_id__in=active_farm_ids)
+        .filter(CropSplit.active_condition())
+        .select_related('crop', 'farm')
+        .order_by('id')
+    )
+    active_managers = list(
+        FarmerStaff.objects.filter(farmer=farmer_profile, is_role_manager=True, status='0').order_by('id')
+    )
+
+    crops_by_farm = {}
+    for c in active_crops:
+        crops_by_farm.setdefault(c.farm_id, []).append({
+            'id': c.id,
+            'name': c.crop.name if c.crop else 'Crop',
+            'acreage': float(c.acreage or 0),
+            'stage': c.stage or 'Sown',
+        })
+
+    farms_payload = []
+    total_active_acres = 0.0
+    for f in active_farms:
+        area_val = _parse_farm_area(f.total_area)
+        total_active_acres += area_val
+        farms_payload.append({
+            'id': f.id,
+            'name': f.land_name,
+            'area': area_val,
+            'crops': crops_by_farm.get(f.id, []),
+        })
+
+    exceeds_lands = (max_lands is not None and len(active_farms) > max_lands)
+    exceeds_crops = (max_crops is not None and len(active_crops) > max_crops)
+    exceeds_acres = (max_acres is not None and total_active_acres > (max_acres + 0.001))
+    exceeds_users = (max_users is not None and len(active_managers) > max_users)
+
+    return {
+        'requires_selection': bool(exceeds_lands or exceeds_crops or exceeds_acres or exceeds_users),
+        'exceeds_lands': exceeds_lands,
+        'exceeds_crops': exceeds_crops,
+        'exceeds_acres': exceeds_acres,
+        'exceeds_users': exceeds_users,
+        'max_lands': max_lands,
+        'max_crops': max_crops,
+        'max_acres': max_acres,
+        'max_users': max_users,
+        'active_farms_count': len(active_farms),
+        'active_crops_count': len(active_crops),
+        'active_managers_count': len(active_managers),
+        'active_acres': round(total_active_acres, 2),
+        'farms': farms_payload,
+    }
+
+
+def apply_package_farm_crop_limits(farmer_profile, target_package, keep_farm_ids=None, keep_crop_ids=None):
+    """
+    Enforces the activated package's farm, crop, and acre limits:
+    - If active farms/crops exceed limits (e.g. lower package chosen after expiry),
+      keeps the selected farms/crops active and marks the remaining ones Inactive
+      with `[DOWNGRADE_INACTIVE]`.
+    - If the new package has higher limits (upgrade), re-enables previously
+      `[DOWNGRADE_INACTIVE]` farms and crops up to the new package's limits.
+    Manually inactivated/locked farms & crops (without `[DOWNGRADE_INACTIVE]`) are never bypassed.
+    """
+    import re
+    from apps.farmer.models import Farm, CropSplit, FarmActivity
+
+    limits = parse_package_limits(target_package)
+    max_lands = limits['max_lands']
+    max_crops = limits['max_crops']
+    max_acres = limits['max_acres']
+
+    inactivated_farms = 0
+    inactivated_crops = 0
+    reactivated_farms = 0
+    reactivated_crops = 0
+
+    active_farms = list(
+        Farm.objects.filter(farmer=farmer_profile)
+        .exclude(health_indicator='Inactive')
+        .exclude(notes__icontains='[INACTIVE]')
+        .order_by('id')
+    )
+    active_farm_ids = {f.id for f in active_farms}
+    active_crops = list(
+        CropSplit.objects.filter(farm_id__in=active_farm_ids)
+        .filter(CropSplit.active_condition())
+        .select_related('crop', 'farm')
+        .order_by('id')
+    )
+
+    total_active_acres = sum(_parse_farm_area(f.total_area) for f in active_farms)
+    over_limit = (
+        (max_lands is not None and len(active_farms) > max_lands)
+        or (max_crops is not None and len(active_crops) > max_crops)
+        or (max_acres is not None and total_active_acres > (max_acres + 0.001))
+    )
+
+    if over_limit:
+        # 1. Decide which farms to keep active
+        requested_farm_ids = []
+        if keep_farm_ids is not None:
+            requested_farm_ids = [int(x) for x in keep_farm_ids if str(x).isdigit()]
+        if requested_farm_ids:
+            ordered_candidates = [f for f in active_farms if f.id in requested_farm_ids]
+        else:
+            ordered_candidates = list(active_farms)
+
+        kept_farm_ids = set()
+        used_acres = 0.0
+        for f in ordered_candidates:
+            area_val = _parse_farm_area(f.total_area)
+            if max_lands is not None and len(kept_farm_ids) >= max_lands:
+                continue
+            if max_acres is not None and (used_acres + area_val) > (max_acres + 0.001):
+                continue
+            kept_farm_ids.add(f.id)
+            used_acres += area_val
+
+        # Inactivate excess farms (and their active crops)
+        for f in active_farms:
+            if f.id not in kept_farm_ids:
+                f.health_indicator = 'Inactive'
+                notes = str(f.notes or '')
+                if '[INACTIVE]' not in notes:
+                    notes = f"{notes} [INACTIVE]".strip()
+                if '[DOWNGRADE_INACTIVE]' not in notes:
+                    notes = f"{notes} [DOWNGRADE_INACTIVE]".strip()
+                f.notes = notes
+                f.save(update_fields=['health_indicator', 'notes', 'updated_at'])
+                inactivated_farms += 1
+
+                for sp in f.splits.filter(CropSplit.active_condition()):
+                    s_notes = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', str(sp.crop_notes or '')).strip()
+                    s_notes = f"{s_notes} [PREV_STAGE:{sp.stage}]".strip()
+                    if '[DOWNGRADE_INACTIVE]' not in s_notes:
+                        s_notes = f"{s_notes} [DOWNGRADE_INACTIVE]".strip()
+                    sp.crop_notes = s_notes
+                    sp.stage = 'Inactive'
+                    sp.save(update_fields=['stage', 'crop_notes', 'updated_at'])
+                    inactivated_crops += 1
+
+        # 2. Decide which remaining active crops on kept farms stay active
+        remaining_crops = [c for c in active_crops if c.farm_id in kept_farm_ids]
+        requested_crop_ids = []
+        if keep_crop_ids is not None:
+            requested_crop_ids = [int(x) for x in keep_crop_ids if str(x).isdigit()]
+        if requested_crop_ids:
+            crop_candidates = [c for c in remaining_crops if c.id in requested_crop_ids]
+        else:
+            crop_candidates = list(remaining_crops)
+
+        kept_crop_ids = set()
+        for c in crop_candidates:
+            if max_crops is not None and len(kept_crop_ids) >= max_crops:
+                break
+            kept_crop_ids.add(c.id)
+
+        for c in remaining_crops:
+            if c.id not in kept_crop_ids:
+                s_notes = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', str(c.crop_notes or '')).strip()
+                s_notes = f"{s_notes} [PREV_STAGE:{c.stage}]".strip()
+                if '[DOWNGRADE_INACTIVE]' not in s_notes:
+                    s_notes = f"{s_notes} [DOWNGRADE_INACTIVE]".strip()
+                c.crop_notes = s_notes
+                c.stage = 'Inactive'
+                c.save(update_fields=['stage', 'crop_notes', 'updated_at'])
+                inactivated_crops += 1
+
+    else:
+        # Upgrade / spare capacity: re-enable downgrade-inactivated farms & crops up to new limits
+        current_active_farms = list(active_farms)
+        current_farm_count = len(current_active_farms)
+        current_acres = total_active_acres
+
+        downgraded_farms = list(
+            Farm.objects.filter(farmer=farmer_profile, notes__icontains='[DOWNGRADE_INACTIVE]').order_by('id')
+        )
+        for f in downgraded_farms:
+            area_val = _parse_farm_area(f.total_area)
+            if max_lands is not None and current_farm_count >= max_lands:
+                break
+            if max_acres is not None and (current_acres + area_val) > (max_acres + 0.001):
+                continue
+            f.health_indicator = ''
+            cleaned_notes = str(f.notes or '').replace('[DOWNGRADE_INACTIVE]', '').replace('[INACTIVE]', '').strip()
+            f.notes = re.sub(r'\s{2,}', ' ', cleaned_notes).strip()
+            f.save(update_fields=['health_indicator', 'notes', 'updated_at'])
+            current_farm_count += 1
+            current_acres += area_val
+            reactivated_farms += 1
+
+        now_active_farm_ids = set(
+            Farm.objects.filter(farmer=farmer_profile)
+            .exclude(health_indicator='Inactive')
+            .exclude(notes__icontains='[INACTIVE]')
+            .values_list('id', flat=True)
+        )
+        current_crop_count = (
+            CropSplit.objects.filter(farm_id__in=now_active_farm_ids)
+            .filter(CropSplit.active_condition())
+            .count()
+        )
+        downgraded_crops = list(
+            CropSplit.objects.filter(
+                farm_id__in=now_active_farm_ids,
+                stage='Inactive',
+                crop_notes__icontains='[DOWNGRADE_INACTIVE]',
+            ).order_by('id')
+        )
+        for c in downgraded_crops:
+            if max_crops is not None and current_crop_count >= max_crops:
+                break
+            raw_notes = str(c.crop_notes or '')
+            m_prev = re.search(r'\[PREV_STAGE:([^\]]+)\]', raw_notes)
+            restored_stage = m_prev.group(1).strip() if m_prev and m_prev.group(1).strip() != 'Inactive' else 'Sown'
+            cleaned = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', raw_notes).replace('[DOWNGRADE_INACTIVE]', '').strip()
+            c.stage = restored_stage
+            c.crop_notes = re.sub(r'\s{2,}', ' ', cleaned).strip()
+            c.save(update_fields=['stage', 'crop_notes', 'updated_at'])
+            current_crop_count += 1
+            reactivated_crops += 1
+
+    # 3. User Manager Limits
+    from apps.farmer.models import FarmerStaff
+    max_users = limits.get('max_users')
+    inactivated_managers = 0
+    reactivated_managers = 0
+
+    if max_users is not None:
+        active_mgrs = list(
+            FarmerStaff.objects.filter(farmer=farmer_profile, is_role_manager=True, status='0').order_by('id')
+        )
+        if len(active_mgrs) > max_users:
+            excess_mgrs = active_mgrs[max_users:]
+            for m in excess_mgrs:
+                m.status = '1'  # Suspended / Inactive due to package limit
+                addr = str(m.address or '')
+                if '[DOWNGRADE_INACTIVE]' not in addr:
+                    m.address = f"{addr} [DOWNGRADE_INACTIVE]".strip()
+                m.save(update_fields=['status', 'address'])
+                inactivated_managers += 1
+        else:
+            # Upgrade / spare manager slots: re-enable previously downgrade-inactivated managers
+            downgraded_mgrs = list(
+                FarmerStaff.objects.filter(
+                    farmer=farmer_profile, is_role_manager=True, status='1', address__icontains='[DOWNGRADE_INACTIVE]'
+                ).order_by('id')
+            )
+            avail_slots = max_users - len(active_mgrs)
+            for m in downgraded_mgrs:
+                if avail_slots <= 0:
+                    break
+                m.status = '0'  # Reactivate
+                m.address = str(m.address or '').replace('[DOWNGRADE_INACTIVE]', '').strip()
+                m.save(update_fields=['status', 'address'])
+                avail_slots -= 1
+                reactivated_managers += 1
+    else:
+        # Unlimited managers: reactivate all previously downgrade-inactivated managers
+        downgraded_mgrs = list(
+            FarmerStaff.objects.filter(
+                farmer=farmer_profile, is_role_manager=True, status='1', address__icontains='[DOWNGRADE_INACTIVE]'
+            ).order_by('id')
+        )
+        for m in downgraded_mgrs:
+            m.status = '0'
+            m.address = str(m.address or '').replace('[DOWNGRADE_INACTIVE]', '').strip()
+            m.save(update_fields=['status', 'address'])
+            reactivated_managers += 1
+
+    return {
+        'inactivated_farms': inactivated_farms,
+        'inactivated_crops': inactivated_crops,
+        'reactivated_farms': reactivated_farms,
+        'reactivated_crops': reactivated_crops,
+        'inactivated_managers': inactivated_managers,
+        'reactivated_managers': reactivated_managers,
+    }
+
 

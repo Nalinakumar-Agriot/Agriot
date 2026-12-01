@@ -54,6 +54,7 @@ def get_user_workspaces(user, mobile=None):
             'title': farm_name,
             'role_label': 'Farm Owner (Farmer)',
             'role_badge': 'Owner',
+            'badge': 'Owner',
             'owner_name': user.get_full_name() or user.username,
             'farms_count': farms_count,
             'badge_color': 'success',
@@ -71,16 +72,24 @@ def get_user_workspaces(user, mobile=None):
         if has_farmer_role and prof and staff.farmer.id == prof.id:
             continue
         seen_farmers.add(staff.farmer.id)
-        employer_name = staff.farmer.company_name or (staff.farmer.user.get_full_name() if staff.farmer.user else "Employer Farm")
+        employer_name = (
+            (staff.farmer.company_name or '').strip()
+            or (staff.farmer.user.get_full_name().strip() if staff.farmer.user else '')
+            or (staff.farmer.user.username if staff.farmer.user else 'Employer Farm')
+        )
+        manager_display_name = (staff.name or '').strip() or employer_name
         workspaces.append({
             'type': 'manager',
             'target_id': staff.id,
             'staff_id': staff.id,
             'farmer_id': staff.farmer.id,
-            'title': employer_name,
-            'role_label': f"Manager (at {employer_name})",
+            'title': manager_display_name,
+            'role_label': f"Under Farmer: {employer_name}",
             'role_badge': 'Manager',
+            'badge': 'Manager',
             'owner_name': employer_name,
+            'manager_name': manager_display_name,
+            'staff_name': manager_display_name,
             'farms_count': Farm.objects.filter(farmer=staff.farmer).count(),
             'badge_color': 'warning',
             'is_owner': False,
@@ -92,7 +101,13 @@ def get_user_workspaces(user, mobile=None):
 
 def get_farmer_profile(target):
     from apps.farmer.workspaces import resolve_workspace
-    return resolve_workspace(target)[0]
+    prof = resolve_workspace(target)[0]
+    if not prof:
+        user = getattr(target, 'user', target)
+        profile = getattr(user, 'profile', None)
+        if profile and getattr(profile, 'role', '') == 'farmer':
+            prof = profile
+    return prof
 
 
 def get_active_manager_staff(request):
@@ -103,6 +118,56 @@ def get_active_manager_staff(request):
 def get_active_manager_staff_id(request):
     staff = get_active_manager_staff(request)
     return staff.id if staff else None
+
+
+def _manager_role_q():
+    from django.db.models import Q
+    return Q(is_role_manager=True) | Q(role__iexact='Manager')
+
+
+def _manager_farm_q(active_mgr):
+    from django.db.models import Q
+    return (
+        Q(managers=active_mgr)
+        | Q(created_by_staff=active_mgr)
+        | Q(splits__supervisors=active_mgr)
+        | Q(splits__supervisor=active_mgr)
+    )
+
+
+def _manager_split_q(active_mgr, prefix=''):
+    from django.db.models import Q
+    p = prefix
+    supervised_by_me = Q(**{f'{p}supervisors': active_mgr}) | Q(**{f'{p}supervisor': active_mgr})
+    other_mgr_supervisors = (
+        (Q(**{f'{p}supervisors__is_role_manager': True}) | Q(**{f'{p}supervisors__role__iexact': 'Manager'}))
+        & ~Q(**{f'{p}supervisors': active_mgr})
+    )
+    other_mgr_supervisor = (
+        (Q(**{f'{p}supervisor__is_role_manager': True}) | Q(**{f'{p}supervisor__role__iexact': 'Manager'}))
+        & ~Q(**{f'{p}supervisor': active_mgr})
+    )
+    assigned_to_other_mgr = other_mgr_supervisors | other_mgr_supervisor
+    farm_managed_by_me = Q(**{f'{p}farm__managers': active_mgr}) | Q(**{f'{p}farm__created_by_staff': active_mgr})
+    return supervised_by_me | (farm_managed_by_me & ~assigned_to_other_mgr)
+
+
+def _manager_staff_q(active_mgr):
+    from django.db.models import Q
+    return Q(id=active_mgr.id) | (Q(reporting_manager=active_mgr) & ~_manager_role_q())
+
+
+def _manager_task_q(active_mgr):
+    from django.db.models import Q
+    return (
+        Q(assigned_workers=active_mgr)
+        | Q(assigned_worker=active_mgr)
+        | Q(assigned_workers__reporting_manager=active_mgr)
+        | Q(assigned_worker__reporting_manager=active_mgr)
+        | Q(associated_split__supervisors=active_mgr)
+        | Q(associated_split__supervisor=active_mgr)
+        | (Q(associated_split__isnull=True) & (Q(farm__managers=active_mgr) | Q(farm__created_by_staff=active_mgr)))
+    )
 
 
 def get_actor_name(request):
@@ -128,7 +193,7 @@ def log_action(request, title, message, icon_class="ri-notification-3-line", bg_
         actor = get_actor_name(request)
         full_msg = f"{message} (Action by: {actor})"
 
-        farmer_prof = get_farmer_profile(request.user)
+        farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
         target_user = farmer_prof.user if farmer_prof and hasattr(farmer_prof, 'user') else request.user
 
         SystemNotification.objects.create(
@@ -156,9 +221,18 @@ def login_view(request):
         else:
             from auth.models import Profile
             from apps.farmer.models import FarmerStaff
-            from apps.superadmin.phone_utils import find_profile_by_phone, find_staff_by_phone
+            from apps.superadmin.phone_utils import find_profile_by_phone, find_staff_by_phone, is_superadmin_phone
 
             phone = clean_phone
+
+            # Disallow Super Admin accounts from logging in via Farmer portal
+            if is_superadmin_phone(phone) or is_superadmin_phone(digits_only) or is_superadmin_phone(mobile):
+                error = "This mobile number is registered as Super Admin. Super Admin accounts cannot log in to the Farmer portal."
+                return render(request, "farmer/login.html", {
+                    "error": error,
+                    "is_superadmin": True,
+                    "superadmin_login_url": "/admin/"
+                })
             existing_profile = find_profile_by_phone(phone, role='farmer')
             existing_staff = find_staff_by_phone(phone)
 
@@ -223,6 +297,13 @@ def login_view(request):
 def otp_verify(request):
     mobile = request.session.get('login_mobile')
     display_mobile = request.session.get('login_display_mobile', mobile)
+    from apps.superadmin.phone_utils import is_superadmin_phone
+    if is_superadmin_phone(mobile):
+        if request.user.is_authenticated:
+            from django.contrib.auth import logout
+            logout(request)
+        request.session.flush()
+        return redirect('farmer-login')
     otp = request.session.get('login_otp')
     # If user is already authenticated but hasn't selected active_role yet (e.g. refreshed account selector)
     if request.user.is_authenticated and not request.session.get('active_role'):
@@ -239,7 +320,9 @@ def otp_verify(request):
             request.session['active_role'] = ws['type']
             request.session['active_farmer_id'] = ws['farmer_id']
             request.session['active_staff_id'] = ws.get('staff_id')
-            return redirect('farmer-dashboard')
+            from apps.farmer.access import get_default_workspace_url
+            target_route = get_default_workspace_url(request) or 'farmer-dashboard'
+            return redirect(target_route)
         else:
             from django.contrib.auth import logout
             logout(request)
@@ -334,7 +417,9 @@ def otp_verify(request):
                 request.session['active_role'] = ws['type']
                 request.session['active_farmer_id'] = ws['farmer_id']
                 request.session['active_staff_id'] = ws.get('staff_id')
-                return redirect('farmer-dashboard')
+                from apps.farmer.access import get_default_workspace_url
+                target_route = get_default_workspace_url(request) or 'farmer-dashboard'
+                return redirect(target_route)
 
             # 5. Dual-Role (Multiple workspaces) -> render modal popup directly on the OTP page!
             return render(request, "farmer/otp_verify.html", {
@@ -367,7 +452,9 @@ def select_workspace_view(request):
         request.session['active_role'] = ws['type']
         request.session['active_farmer_id'] = ws['farmer_id']
         request.session['active_staff_id'] = ws.get('staff_id')
-        return redirect('farmer-dashboard')
+        from apps.farmer.access import get_default_workspace_url
+        target_route = get_default_workspace_url(request) or 'farmer-dashboard'
+        return redirect(target_route)
 
     # Handle selection
     if request.method == "POST":
@@ -385,7 +472,9 @@ def select_workspace_view(request):
             request.session['active_staff_id'] = matched_ws.get('staff_id')
             role_msg = "Personal Farm" if matched_ws['type'] == 'farmer' else f"Manager at {matched_ws['title']}"
             messages.success(request, f"Switched to workspace: {matched_ws['title']} ({role_msg})")
-            return redirect('farmer-dashboard')
+            from apps.farmer.access import get_default_workspace_url
+            target_route = get_default_workspace_url(request) or 'farmer-dashboard'
+            return redirect(target_route)
         else:
             messages.error(request, "Invalid workspace selection.")
 
@@ -424,20 +513,30 @@ def switch_workspace_view(request, role, target_id):
         request.session['active_role'] = matched_ws['type']
         request.session['active_farmer_id'] = matched_ws['farmer_id']
         request.session['active_staff_id'] = matched_ws.get('staff_id')
-        role_label = "Personal Farm" if matched_ws['type'] == 'farmer' else f"Manager at {matched_ws['title']}"
+        role_label = "Personal Farm" if matched_ws['type'] == 'farmer' else f"Under Farmer: {matched_ws.get('owner_name') or matched_ws['title']}"
         messages.success(request, f"Active workspace changed to: {matched_ws['title']} ({role_label})")
     else:
         messages.error(request, "Selected workspace is not available on your account.")
 
-    next_url = request.META.get('HTTP_REFERER') or '/farmer/dashboard/'
-    if 'select-workspace' in next_url:
-        next_url = '/farmer/dashboard/'
+    next_url = request.META.get('HTTP_REFERER')
+    from apps.farmer.access import get_default_workspace_url
+    from django.urls import reverse
+    default_route = get_default_workspace_url(request)
+    default_url = reverse(default_route) if default_route else '/farmer/dashboard/'
+    if not next_url or 'select-workspace' in next_url:
+        next_url = default_url
     return redirect(next_url)
 
 def resend_login_otp(request):
     mobile = request.session.get('login_mobile')
     display_mobile = request.session.get('login_display_mobile', mobile)
     is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or (request.content_type and 'application/json' in request.content_type)
+
+    from apps.superadmin.phone_utils import is_superadmin_phone
+    if is_superadmin_phone(mobile):
+        if is_ajax:
+            return JsonResponse({'status': 'error', 'message': 'Super Admin accounts cannot log in to the Farmer portal.'}, status=403)
+        return redirect('farmer-login')
 
     if not mobile:
         if is_ajax:
@@ -814,6 +913,10 @@ def get_live_weather_api(request):
 
 
 def dashboard(request):
+    from apps.farmer.access import can_access_module, denied_module_response
+    if not can_access_module(request, 'Dashboard'):
+        return denied_module_response(request, 'Dashboard')
+
     import json
     from datetime import timedelta
     from django.db.models import Sum, Q, Count, F
@@ -858,9 +961,7 @@ def dashboard(request):
     # ---- 1. Farms & Total Acreage ----
     farms = Farm.objects.filter(farmer=profile).select_related('district', 'state') if profile else Farm.objects.none()
     if active_mgr:
-        farms = farms.filter(
-            Q(created_by_staff=active_mgr) | Q(splits__supervisors=active_mgr) | Q(splits__supervisor=active_mgr)
-        ).distinct()
+        farms = farms.filter(_manager_farm_q(active_mgr)).distinct()
     total_farms = farms.count()
     total_acres = 0.0
     for f in farms:
@@ -877,21 +978,14 @@ def dashboard(request):
     # ---- 2. Crops (Active & Harvested) ----
     crop_splits = CropSplit.objects.filter(farm__farmer=profile).select_related('crop', 'farm') if profile else CropSplit.objects.none()
     if active_mgr:
-        crop_splits = crop_splits.filter(
-            Q(supervisors=active_mgr) | Q(supervisor=active_mgr) | Q(farm__created_by_staff=active_mgr)
-        ).distinct()
-    active_crops = crop_splits.exclude(stage__in=['Harvested', 'Sold', 'Inactive']).count()
+        crop_splits = crop_splits.filter(_manager_split_q(active_mgr)).distinct()
+    active_crops = crop_splits.filter(CropSplit.active_condition()).count()
     harvested_crops = crop_splits.filter(stage__in=['Harvested', 'Sold']).count()
 
     # ---- 3. Tasks ----
     tasks = FarmTask.objects.filter(Q(farmer=profile) | Q(farm__farmer=profile)).distinct() if profile else FarmTask.objects.none()
     if active_mgr:
-        tasks = tasks.filter(
-            Q(assigned_workers=active_mgr) | 
-            Q(assigned_worker=active_mgr) | 
-            Q(associated_split__supervisors=active_mgr) |
-            Q(associated_split__supervisor=active_mgr)
-        ).distinct()
+        tasks = tasks.filter(_manager_task_q(active_mgr)).distinct()
     total_tasks = tasks.count()
     pending_tasks = tasks.filter(status='Pending').count()
     in_progress_tasks = tasks.filter(status='In Progress').count()
@@ -903,11 +997,13 @@ def dashboard(request):
 
     # ---- 4. Workforce & Attendance ----
     staff_qs = FarmerStaff.objects.filter(farmer=profile) if profile else FarmerStaff.objects.none()
+    if active_mgr:
+        staff_qs = staff_qs.filter(_manager_staff_q(active_mgr)).distinct()
     total_staff = staff_qs.count()
     active_staff = staff_qs.filter(status='0').count()
     suspended_staff = staff_qs.exclude(status='0').count()
 
-    attendances_today = StaffAttendance.objects.filter(staff__farmer=profile, date=today_date) if profile else StaffAttendance.objects.none()
+    attendances_today = StaffAttendance.objects.filter(staff__in=staff_qs, date=today_date) if profile else StaffAttendance.objects.none()
     if attendances_today.exists():
         present_today = attendances_today.filter(status='P').count()
         absent_today = attendances_today.filter(status='A').count()
@@ -1042,8 +1138,8 @@ def dashboard(request):
 
     crop_health_chips = []
     if farms.exists():
-        for f in farms[:6]:
-            status = f.health_indicator or "Good"
+        for f in farms.exclude(health_indicator="")[:6]:
+            status = f.health_indicator
             color = "var(--elite-emerald)" if status in ['Good', 'Healthy', 'Optimal'] else ("var(--elite-amber)" if status in ['Moderate', 'Needs Attention', 'Fair'] else "var(--elite-rose)")
             crop_health_chips.append({
                 'name': f.land_name,
@@ -2001,6 +2097,196 @@ def parse_farm_advance_fields(request, existing_farm=None):
         "farm_documents": farm_documents
     }
 
+
+def _extract_prev_crop_stage(crop_notes):
+    if not crop_notes:
+        return 'Sown'
+    m = re.search(r'\[PREV_STAGE:([^\]]+)\]', str(crop_notes))
+    return m.group(1).strip() if m else 'Sown'
+
+
+def _get_crop_action_state(split, farmer_prof=None):
+    from django.db.models import Q
+    from apps.farmer.models import FarmActivity, FarmTask, InventoryStockLog, LedgerTransaction
+
+    split_tag = rf"Crop\s*Split\s*(?:ID:\s*|#){split.id}(?![0-9])"
+    farmer = farmer_prof or (split.farm.farmer if split.farm else None)
+    effective_stage = _extract_prev_crop_stage(split.crop_notes) if split.stage == 'Inactive' else (split.stage or 'Sown')
+
+    reasons = []
+
+    stage_acts = FarmActivity.objects.filter(farm=split.farm).filter(
+        Q(notes__iregex=split_tag) | Q(asset_name__iregex=split_tag)
+    )
+    has_stage_act = False
+    has_edit_act = False
+    for act in stage_acts:
+        asset = (act.asset_name or '').lower()
+        notes = (act.notes or '').lower()
+        act_type = (act.activity_type or '').strip()
+        if 'initial crop split creation' in notes:
+            continue
+        if act_type == 'Other Land Care' and (
+            'activated' in asset or 'inactivated' in asset
+            or 'marked inactive' in notes or 'set to inactive' in notes
+            or 'reactivated' in notes
+        ):
+            continue
+        if 'details updated' in asset or 'details updated' in notes:
+            has_edit_act = True
+        elif act_type != 'Resource Consumption':
+            has_stage_act = True
+
+    is_stage_progressed = (
+        effective_stage != 'Sown'
+        or (split.current_flush or 1) > 1
+        or bool(split.crop_notes and '[ALL_FLUSHES_COMPLETED]' in split.crop_notes)
+        or has_stage_act
+    )
+    if is_stage_progressed:
+        reasons.append('Stage changes')
+    if has_edit_act:
+        reasons.append('Crop details edited')
+
+    task_ids = list(FarmTask.objects.filter(associated_split=split).values_list('id', flat=True))
+    task_count = len(task_ids)
+    if task_count > 0:
+        reasons.append(f"{task_count} Task{'s' if task_count > 1 else ''}")
+
+    stock_logs_count = InventoryStockLog.objects.filter(crop_split=split).count()
+    cons_acts_count = FarmActivity.objects.filter(
+        farm=split.farm, activity_type='Resource Consumption'
+    ).filter(Q(notes__iregex=split_tag) | Q(asset_name__iregex=split_tag)).count()
+    consumption_count = stock_logs_count + cons_acts_count
+    if consumption_count > 0:
+        reasons.append(f"{consumption_count} Consumption record{'s' if consumption_count > 1 else ''}")
+
+    ledger_count = 0
+    if farmer:
+        ledger_q = Q(tags__iregex=split_tag) | Q(description__iregex=split_tag)
+        for tid in task_ids:
+            ledger_q |= Q(tags__iregex=rf"Task ID: {tid}(?![0-9])")
+        ledger_count = LedgerTransaction.objects.filter(farmer=farmer).filter(ledger_q).count()
+    if ledger_count > 0:
+        reasons.append(f"{ledger_count} Expense/Sale transaction{'s' if ledger_count > 1 else ''}")
+
+    if split.harvest_batches or split.yield_tons or split.total_sale_value:
+        reasons.append('Harvest / Sale records')
+
+    if split.losses.exists() or split.activation_requests.exists():
+        reasons.append('Linked crop records')
+    has_actions = bool(reasons)
+    has_consumption = (consumption_count > 0)
+    is_inactive = split.stage == 'Inactive' or split.is_completed
+    is_downgrade_inactive = '[DOWNGRADE_INACTIVE]' in str(split.crop_notes or '')
+    is_permanently_inactive = bool(is_inactive and has_actions)
+    can_reactivate = bool(is_inactive and not has_actions)
+    return {
+        'has_actions': has_actions,
+        'has_consumption': has_consumption,
+        'action_reasons': reasons,
+        'is_inactive': is_inactive,
+        'is_downgrade_inactive': is_downgrade_inactive,
+        'is_permanently_inactive': is_permanently_inactive,
+        'requires_admin_activation': False,
+        'has_pending_activation_request': False,
+        'can_reactivate': can_reactivate,
+        'effective_stage': effective_stage,
+    }
+
+
+def _is_farm_inactive(farm):
+    if not farm:
+        return False
+    return (farm.health_indicator == 'Inactive') or ('[INACTIVE]' in str(farm.notes or '')) or ('[DOWNGRADE_INACTIVE]' in str(farm.notes or ''))
+
+
+def _get_farm_action_state(farm, farmer_prof=None):
+    from django.db.models import Q
+    from apps.farmer.models import FarmActivity, FarmTask, InventoryStockLog, LedgerTransaction
+
+    farmer = farmer_prof or (farm.farmer if farm else None)
+    is_inactive = _is_farm_inactive(farm)
+    is_downgrade_inactive = '[DOWNGRADE_INACTIVE]' in str(farm.notes or '')
+
+    crops_count = farm.splits.count()
+    tasks_count = FarmTask.objects.filter(farm=farm).count()
+    consumption_count = (
+        InventoryStockLog.objects.filter(farm=farm).count()
+        + FarmActivity.objects.filter(farm=farm, activity_type='Resource Consumption').count()
+    )
+    expenses_count = 0
+    if farmer:
+        expenses_count = LedgerTransaction.objects.filter(farmer=farmer).filter(
+            Q(farm=farm) | Q(tags__icontains=f"Farm ID: {farm.id}")
+        ).count()
+
+    reasons = []
+    if crops_count > 0:
+        reasons.append(f"{crops_count} Crop{'s' if crops_count > 1 else ''}")
+    if consumption_count > 0:
+        reasons.append(f"{consumption_count} Consumption record{'s' if consumption_count > 1 else ''}")
+    if tasks_count > 0:
+        reasons.append(f"{tasks_count} Task{'s' if tasks_count > 1 else ''}")
+    if expenses_count > 0:
+        reasons.append(f"{expenses_count} Expense/Sale record{'s' if expenses_count > 1 else ''}")
+
+    if farm.activities.exclude(activity_type='Resource Consumption').exists():
+        reasons.append('Farm activity')
+    if farm.inventories.exists() or farm.outstandings.exists() or farm.activation_requests.exists():
+        reasons.append('Linked farm records')
+
+    is_empty = (len(reasons) == 0)
+
+    return {
+        'is_inactive': is_inactive,
+        'is_empty': is_empty,
+        'is_downgrade_inactive': is_downgrade_inactive,
+        'action_reasons': reasons,
+        'has_consumption': consumption_count > 0,
+        'can_farmer_reactivate': is_inactive,
+        'requires_admin_activation': False,
+        'has_pending_activation_request': False,
+    }
+
+
+def _reject_if_farm_inactive(farm):
+    if _is_farm_inactive(farm):
+        return JsonResponse({
+            'success': False,
+            'error': f"Farm '{farm.land_name}' is Inactive (View-Only). Activate the farm first to make changes."
+        })
+    return None
+
+
+def _inactive_crop_error(split):
+    if split and split.stage == 'Inactive':
+        crop_name = split.crop.name if split.crop else 'Crop'
+        return f"'{crop_name}' is Inactive (View-Only) and cannot be modified."
+    return None
+
+
+def _reject_if_split_inactive(split):
+    err = _inactive_crop_error(split)
+    if err:
+        return JsonResponse({'success': False, 'error': err})
+    return None
+
+
+def _resolve_split_from_tags(farmer_prof, *text_fields):
+    from apps.farmer.models import CropSplit
+    for text in text_fields:
+        if not text:
+            continue
+        m = re.search(r'(?:CropSplit #|Crop Split ID:\s*)(\d+)', str(text))
+        if m:
+            q = CropSplit.objects.filter(id=int(m.group(1)))
+            if farmer_prof:
+                q = q.filter(farm__farmer=farmer_prof)
+            return q.first()
+    return None
+
+
 def manage_farm(request):
     if request.method == "POST":
         from apps.farmer.validation import pincode_error
@@ -2014,7 +2300,7 @@ def manage_farm(request):
     from apps.farmer.models import Farm, CropSplit
     from apps.superadmin.models import CropType, State
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
 
     if request.method == "POST":
         land_name = request.POST.get("land_name")
@@ -2078,9 +2364,10 @@ def manage_farm(request):
             match_land = re.search(r'[\d]+', max_lands_str)
             if match_land:
                 max_lands = int(match_land.group())
-                current_farm_count = Farm.objects.filter(farmer=farmer_prof).count()
+                current_active_farms = Farm.objects.filter(farmer=farmer_prof).exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]')
+                current_farm_count = current_active_farms.count()
                 if current_farm_count >= max_lands:
-                    messages.error(request, f"Cannot add farm. Your package allows a maximum of {max_lands} lands.")
+                    messages.error(request, f"Cannot add farm. Your package allows a maximum of {max_lands} active lands.")
                     return redirect('farmer-farms')
 
         # Check Acre limit
@@ -2089,19 +2376,22 @@ def manage_farm(request):
             match_acre = re.search(r'[\d\.]+', max_acres_str)
             if match_acre:
                 max_acres = float(match_acre.group())
-                current_farms = Farm.objects.filter(farmer=farmer_prof)
+                current_active_farms = Farm.objects.filter(farmer=farmer_prof).exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]')
                 total_current_area = 0.0
-                for farm in current_farms:
+                for farm in current_active_farms:
                     farm_area_match = re.search(r'[\d\.]+', str(farm.total_area))
                     if farm_area_match:
                         total_current_area += float(farm_area_match.group())
 
-                if total_current_area + new_area > max_acres:
-                    messages.error(request, f"Cannot allocate {new_area} acres. Your package allows a maximum of {max_acres} acres (Current allocated: {total_current_area}). Please upgrade your package.")
+                if total_current_area + new_area > (max_acres + 0.001):
+                    messages.error(request, f"Cannot allocate {new_area} acres. Your package allows a maximum of {max_acres:g} acres (Current allocated: {total_current_area:.1f}). Please upgrade your package.")
                     return redirect('farmer-farms')
         # --------------------------------
         # Save new Farm Land
         active_mgr = get_active_manager_staff(request)
+        manager_ids = request.POST.getlist("managers")
+        if active_mgr and not manager_ids:
+            manager_ids = [str(active_mgr.id)]
         farm = Farm.objects.create(
             farmer=farmer_prof,
             created_by_staff=active_mgr,
@@ -2121,7 +2411,7 @@ def manage_farm(request):
             soil_type=soil_type,
             soil_ph=soil_ph,
             irrigation_type=irrigation_type,
-            health_indicator=health_indicator if health_indicator else "Good",
+            health_indicator=health_indicator or "",
             notes=adv_data["notes"],
             farming_type=adv_data["farming_type"],
             organic_registration_number=adv_data["organic_registration_number"],
@@ -2136,6 +2426,8 @@ def manage_farm(request):
         )
         if crop_objs:
             farm.crops.set(crop_objs)
+        if manager_ids:
+            farm.managers.set(manager_ids)
 
         # Log Notification for Farmer
         from auth.models import SystemNotification
@@ -2184,29 +2476,53 @@ def manage_farm(request):
     active_mgr = get_active_manager_staff(request)
 
     if active_mgr:
-        mgr_farm_filter = Q(created_by_staff=active_mgr) | Q(splits__supervisors=active_mgr) | Q(splits__supervisor=active_mgr)
+        mgr_farm_filter = _manager_farm_q(active_mgr)
         farms_qs = Farm.objects.filter(farmer=farmer_prof).filter(mgr_farm_filter).annotate(
-            split_count=Count('splits', filter=(~Q(splits__stage__in=['Inactive', 'Sold']) & (Q(splits__supervisors=active_mgr) | Q(splits__supervisor=active_mgr) | Q(created_by_staff=active_mgr))), distinct=True),
-            allocated_area=Sum('splits__acreage', filter=(~Q(splits__stage__in=['Harvested', 'Sold', 'Inactive']) & (Q(splits__supervisors=active_mgr) | Q(splits__supervisor=active_mgr) | Q(created_by_staff=active_mgr))))
+            split_count=Count('splits', filter=(CropSplit.active_condition('splits__') & _manager_split_q(active_mgr, prefix='splits__')), distinct=True),
+            allocated_area=Sum('splits__acreage', filter=(CropSplit.active_condition('splits__') & _manager_split_q(active_mgr, prefix='splits__')))
         ).distinct().order_by('-created_at')
     else:
         farms_qs = Farm.objects.filter(farmer=farmer_prof).annotate(
-            split_count=Count('splits', filter=~Q(splits__stage__in=['Inactive', 'Sold']), distinct=True),
-            allocated_area=Sum('splits__acreage', filter=~Q(splits__stage__in=['Harvested', 'Sold', 'Inactive']))
+            split_count=Count('splits', filter=CropSplit.active_condition('splits__'), distinct=True),
+            allocated_area=Sum('splits__acreage', filter=CropSplit.active_condition('splits__'))
         ).order_by('-created_at')
 
+    editable_ids = None
+    if active_mgr:
+        editable_ids = set(Farm.objects.filter(farmer=farmer_prof).filter(
+            Q(managers=active_mgr) | Q(created_by_staff=active_mgr)
+        ).values_list('pk', flat=True))
     farms = []
-    for f in farms_qs:
+    for f in farms_qs.select_related('state', 'district', 'taluk'):
+        f.location_label = ", ".join(place.name for place in (f.state, f.district, f.taluk) if place and place.name)
+        f.can_edit_land = editable_ids is None or f.pk in editable_ids
         alloc = float(f.allocated_area or 0)
         tot = float(f.total_area)
         f.unallocated_area = max(0.0, tot - alloc)
         f.alloc_val = alloc
         if active_mgr:
-            f.visible_splits = f.splits.filter(
-                Q(supervisors=active_mgr) | Q(supervisor=active_mgr) | Q(farm__created_by_staff=active_mgr)
-            ).distinct().order_by('-id')
+            splits_list = list(f.splits.filter(_manager_split_q(active_mgr)).distinct().order_by('-id'))
         else:
-            f.visible_splits = f.splits.all().order_by('-id')
+            splits_list = list(f.splits.all().order_by('-id'))
+        import json as _json
+        f_state = _get_farm_action_state(f, farmer_prof)
+        f.is_inactive_farm = f_state['is_inactive']
+        f.is_empty_farm = f_state['is_empty']
+        f.is_downgrade_inactive = f_state['is_downgrade_inactive']
+        f.can_farmer_reactivate = f_state['can_farmer_reactivate']
+        f.requires_admin_activation = f_state['requires_admin_activation']
+        f.has_pending_activation_request = f_state['has_pending_activation_request']
+        f.farm_action_reasons_json = _json.dumps(f_state['action_reasons'])
+        for sp in splits_list:
+            sp_state = _get_crop_action_state(sp, farmer_prof)
+            sp.has_actions = sp_state['has_actions']
+            sp.has_consumption = sp_state['has_consumption']
+            sp.action_reasons_json = _json.dumps(sp_state['action_reasons'])
+            sp.is_permanently_inactive = sp_state['is_permanently_inactive']
+            sp.requires_admin_activation = sp_state['requires_admin_activation']
+            sp.has_pending_activation_request = sp_state['has_pending_activation_request']
+            sp.can_reactivate = sp_state['can_reactivate']
+        f.visible_splits = splits_list
         farms.append(f)
 
     # Extract unique regions and statuses from farmer's registered farms for filters
@@ -2229,8 +2545,12 @@ def manage_farm(request):
 
     from apps.farmer.models import FarmerStaff
     from django.db.models import Q
-    staffs = FarmerStaff.objects.filter(farmer=farmer_prof).order_by('name')
-    managers = FarmerStaff.objects.filter(farmer=farmer_prof).filter(Q(is_role_manager=True) | Q(role__iexact='Manager')).order_by('name')
+    if active_mgr:
+        staffs = FarmerStaff.objects.filter(farmer=farmer_prof, status="0").filter(_manager_staff_q(active_mgr)).distinct().order_by('name')
+        managers = FarmerStaff.objects.filter(farmer=farmer_prof, id=active_mgr.id, status="0").order_by('name')
+    else:
+        staffs = FarmerStaff.objects.filter(farmer=farmer_prof, status="0").order_by('name')
+        managers = FarmerStaff.objects.filter(farmer=farmer_prof, status="0").filter(_manager_role_q()).order_by('name')
 
     import re
     active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first() if farmer_prof else None
@@ -2247,8 +2567,9 @@ def manage_farm(request):
                 max_package_acres_val = float(match_acre.group())
                 max_package_acres = f"{max_package_acres_val:g}"
 
+                active_farms_calc = [f for f in farms if not getattr(f, 'is_inactive_farm', False) and not _is_farm_inactive(f)]
                 total_current_area = 0.0
-                for f in Farm.objects.filter(farmer=farmer_prof):
+                for f in active_farms_calc:
                     farm_area_match = re.search(r'[\d\.]+', str(f.total_area))
                     if farm_area_match:
                         total_current_area += float(farm_area_match.group())
@@ -2269,11 +2590,9 @@ def manage_farm(request):
         max_lands = "0"
 
     max_crops = "unlimited"
-    current_active_crops_qs = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(stage='Inactive')
+    current_active_crops_qs = CropSplit.objects.filter(farm__farmer=farmer_prof).filter(CropSplit.active_condition())
     if active_mgr:
-        current_active_crops_qs = current_active_crops_qs.filter(
-            Q(supervisors=active_mgr) | Q(supervisor=active_mgr) | Q(farm__created_by_staff=active_mgr)
-        ).distinct()
+        current_active_crops_qs = current_active_crops_qs.filter(_manager_split_q(active_mgr)).distinct()
     current_active_crops = current_active_crops_qs.count() if farmer_prof else 0
     crop_limit_reached = False
     if active_sub and active_sub.package:
@@ -2331,7 +2650,7 @@ def manage_farm(request):
     task_categories = TaskCategory.objects.filter(is_active=True).order_by('name')
     task_priorities = TaskPriority.objects.filter(is_active=True).order_by('id')
 
-    from apps.superadmin.models import CropQuality, DocumentCategory, HealthIndicator
+    from apps.superadmin.models import CropQuality, DocumentCategory, DocumentType, HealthIndicator
     if not CropQuality.objects.exists():
         CropQuality.objects.create(name="Grade 1", description="Top export grade quality")
         CropQuality.objects.create(name="Grade 2", description="Standard market quality")
@@ -2349,11 +2668,14 @@ def manage_farm(request):
     for dt in default_doc_types:
         DocumentCategory.objects.get_or_create(name=dt, defaults={'document_type': 'My Land', 'description': f"Default document type: {dt}", 'is_active': True})
     document_types = DocumentCategory.objects.filter(is_active=True).order_by('id')
+    expense_document_types = DocumentType.objects.filter(is_active=True).order_by('name')
 
     # 4 Top Metric Cards (Land, Crop, Yield, Sales)
     total_area_used = 0.0
     total_area_allocated = 0.0
     for f in farms:
+        if getattr(f, 'is_inactive_farm', False) or _is_farm_inactive(f):
+            continue
         try:
             total_area_used += float(f.total_area)
             total_area_allocated += float(f.allocated_area or 0)
@@ -2373,9 +2695,7 @@ def manage_farm(request):
     from apps.farmer.models import CropSplit, LedgerTransaction
     all_splits = CropSplit.objects.filter(farm__farmer=farmer_prof)
     if active_mgr:
-        all_splits = all_splits.filter(
-            Q(supervisors=active_mgr) | Q(supervisor=active_mgr) | Q(farm__created_by_staff=active_mgr)
-        ).distinct()
+        all_splits = all_splits.filter(_manager_split_q(active_mgr)).distinct()
     total_yield_tons = 0.0
     yield_unit_display = "Tons"
     for sp in all_splits:
@@ -2422,6 +2742,7 @@ def manage_farm(request):
         "crop_qualities": crop_qualities,
         "maintenance_schedules": maintenance_schedules,
         "document_types": document_types,
+        "expense_document_types": expense_document_types,
         "health_indicators": health_indicators,
         "farm_regions": farm_regions,
         "farm_statuses": farm_statuses,
@@ -2448,136 +2769,301 @@ def manage_farm(request):
         "is_acting_as_manager": bool(active_mgr),
         "active_manager": active_mgr,
     }
+    data['drawer_tabs'] = farmer_prof.drawer_tabs if farmer_prof else {}
+    for drawer, prefix in [('farm', ''), ('crop', 'crop_')]:
+        data[drawer + '_visible_tabs'] = data['drawer_tabs'].get(drawer, [
+            prefix + key for key in ('tasks', 'consumption', 'expenses')
+        ])
     return render(request, "farmer/farms/manage_farm.html", data)
 
+@transaction.atomic
+def save_drawer_tabs(request):
+    from apps.farmer.workspaces import resolve_workspace
+    from auth.models import Profile
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'POST required.'}, status=405)
+    owner, manager = resolve_workspace(request)
+    from apps.farmer.access import can_access_module
+    if not owner or (manager and not can_access_module(request, 'Farms')):
+        return JsonResponse({'error': 'Farm access is required.'}, status=403)
+    drawer = request.POST.get('drawer')
+    if drawer not in ('farm', 'crop'):
+        return JsonResponse({'error': 'Invalid drawer.'}, status=400)
+    prefix = 'crop_' if drawer == 'crop' else ''
+    allowed = {prefix + key for key in ('tasks', 'consumption', 'expenses')}
+    selected = set(request.POST.getlist('tabs'))
+    if not selected <= allowed:
+        return JsonResponse({'error': 'Invalid tab.'}, status=400)
+    owner = Profile.objects.select_for_update().get(pk=owner.pk)
+    owner.drawer_tabs[drawer] = sorted(selected)
+    owner.save(update_fields=['drawer_tabs'])
+    return JsonResponse({'success': True})
+
+
+@transaction.atomic
 def delete_farm(request):
-    import re
-    from django.contrib import messages
-    from django.shortcuts import redirect
-    from django.http import JsonResponse
-    from apps.farmer.models import Farm, CropSplit, FarmTask, InventoryStockLog, FarmActivity, LedgerTransaction
+    from apps.farmer.access import can_access_module
+    from apps.farmer.models import Farm
     from django.db.models import Q
 
-    is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.POST.get('is_ajax') == '1'
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=405)
+    if request.POST.get('action') == 'set_inactive':
+        return toggle_farm_status(request)
+    if not can_access_module(request, 'Farms'):
+        return JsonResponse({'success': False, 'error': 'Farm access is required.'}, status=403)
 
-    if get_active_manager_staff(request):
-        if is_ajax:
-            return JsonResponse({'success': False, 'error': 'Managers do not have permission to delete farm land.'})
-        messages.error(request, "Managers do not have permission to delete farm land.")
-        return redirect('farmer-farms')
+    farmer = get_farmer_profile(request)
+    manager = get_active_manager_staff(request)
+    farm_id = request.POST.get('farm_id', '')
+    if not farmer or not farm_id.isdigit():
+        return JsonResponse({'success': False, 'error': 'Farm not found.'}, status=404)
+    if manager:
+        return JsonResponse({'success': False, 'error': 'Only the Farm Owner can delete a farm.'}, status=403)
+    farms = Farm.objects.filter(farmer=farmer, pk=farm_id)
+    farm = farms.select_for_update().first()
+    if not farm:
+        return JsonResponse({'success': False, 'error': 'Farm not found.'}, status=404)
+    if not _get_farm_action_state(farm, farmer)['is_empty']:
+        return JsonResponse({'success': False, 'error': 'This farm has linked records. Use Mark as Inactive.'}, status=409)
 
-    farmer_prof = get_farmer_profile(request.user)
+    name = farm.land_name
+    farm.delete()
+    log_action(request, 'Farm Deleted', f"Unused farm '{name}' was deleted.", icon_class='ri-delete-bin-line', bg_color='danger')
+    return JsonResponse({'success': True})
 
-    if request.method == "POST":
+
+@csrf_exempt
+def toggle_farm_status(request):
+    """
+    Toggle Farm Active / Inactive status:
+    - Farmer owner can mark a farm Inactive (view-only, activities remain viewable).
+    - If a farm is empty (no crops/consumption/tasks/expenses) or was inactivated by a
+      package downgrade (within new package limits), the Farmer owner can reactivate it directly.
+    - Otherwise, only Admin can reactivate it via an Activation Request.
+    """
+    import re
+    from apps.farmer.models import Farm, FarmActivity
+    from apps.superadmin.subscription_utils import parse_package_limits, _parse_farm_area
+
+    if request.method != "POST":
+        return JsonResponse({'success': False, 'error': 'Invalid request method.'}, status=405)
+
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
+
+    # Auto-enforce package limits (including user managers on downgrade)
+    if farmer_prof:
+        active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
+        if active_sub and active_sub.package:
+            from apps.superadmin.subscription_utils import apply_package_farm_crop_limits
+            apply_package_farm_crop_limits(farmer_prof, active_sub.package)
+    if not farmer_prof:
+        return JsonResponse({'success': False, 'error': 'Farmer profile not found.'}, status=403)
+    farm_id = request.POST.get('farm_id')
+    action = (request.POST.get('action') or '').strip().lower()
+    if not farm_id or not str(farm_id).isdigit():
+        return JsonResponse({'success': False, 'error': 'Valid farm ID is required.'}, status=400)
+
+    farms = Farm.objects.filter(id=int(farm_id), farmer=farmer_prof)
+    if active_mgr:
+        from apps.farmer.access import can_access_module
+        from django.db.models import Q
+        if not can_access_module(request, 'Farms'):
+            return JsonResponse({'success': False, 'error': 'Farm access is required.'}, status=403)
+        farms = farms.filter(Q(managers=active_mgr) | Q(created_by_staff=active_mgr))
+    farm = farms.first()
+    if not farm:
+        return JsonResponse({'success': False, 'error': 'Farm not found.'}, status=404)
+
+    f_state = _get_farm_action_state(farm, farmer_prof)
+
+    if action == 'set_inactive':
+        farm.health_indicator = 'Inactive'
+        notes = str(farm.notes or '')
+        if '[INACTIVE]' not in notes:
+            notes = f"{notes} [INACTIVE]".strip()
+        farm.notes = notes
+        farm.save(update_fields=['health_indicator', 'notes', 'updated_at'])
+
+        for split in farm.splits.exclude(stage__in=['Inactive', 'Harvested', 'Sold']):
+            split_notes = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', str(split.crop_notes or '')).strip()
+            split_notes = f"{split_notes} [PREV_STAGE:{split.stage}]".strip()
+            split.crop_notes = split_notes
+            split.stage = 'Inactive'
+            split.save(update_fields=['stage', 'crop_notes', 'updated_at'])
+
+        op_name = request.user.first_name or get_actor_name(request)
+        FarmActivity.objects.create(
+            farm=farm,
+            activity_type="Other Land Care",
+            asset_name=f"Farm '{farm.land_name}' Inactivated",
+            quantity_metric=f"{farm.total_area} Ac",
+            operator_name=op_name,
+            notes=f"Farm land marked Inactive by {op_name}."
+        )
+        log_action(request, "Farm Inactivated", f"Farm '{farm.land_name}' marked as Inactive.", icon_class="ri-pause-circle-line", bg_color="warning")
+        return JsonResponse({
+            'success': True,
+            'is_inactive': True,
+            'farm_state': _get_farm_action_state(farm, farmer_prof),
+            'message': f"Farm '{farm.land_name}' marked as Inactive (View-Only)."
+        })
+
+    if action == 'set_active':
+        if not f_state['is_inactive']:
+            return JsonResponse({'success': True, 'is_inactive': False, 'message': f"Farm '{farm.land_name}' is already Active."})
+
+        # Verify package limits (my_land & max_acre_support) before reactivating
+        active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
+        if active_sub and active_sub.package:
+            limits = parse_package_limits(active_sub.package)
+            active_farms_qs = Farm.objects.filter(farmer=farmer_prof).exclude(id=farm.id).exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]')
+            if limits['max_lands'] is not None and active_farms_qs.count() >= limits['max_lands']:
+                return JsonResponse({
+                    'success': False,
+                    'limit_reached': True,
+                    'error': f"Cannot reactivate farm. Your package allows a maximum of {limits['max_lands']} active farms. Please upgrade your plan."
+                })
+            if limits['max_acres'] is not None:
+                used_acres = sum(_parse_farm_area(af.total_area) for af in active_farms_qs)
+                this_area = _parse_farm_area(farm.total_area)
+                if (used_acres + this_area) > (limits['max_acres'] + 0.001):
+                    return JsonResponse({
+                        'success': False,
+                        'limit_reached': True,
+                        'error': f"Cannot reactivate farm. Total acres would exceed your package limit of {limits['max_acres']:g} Acres."
+                    })
+
+        farm.health_indicator = ''
+        cleaned_notes = str(farm.notes or '').replace('[DOWNGRADE_INACTIVE]', '').replace('[INACTIVE]', '').strip()
+        farm.notes = re.sub(r'\s{2,}', ' ', cleaned_notes).strip()
+        farm.save(update_fields=['health_indicator', 'notes', 'updated_at'])
+
+        op_name = request.user.first_name or get_actor_name(request)
+        FarmActivity.objects.create(
+            farm=farm,
+            activity_type="Other Land Care",
+            asset_name=f"Farm '{farm.land_name}' Reactivated",
+            quantity_metric=f"{farm.total_area} Ac",
+            operator_name=op_name,
+            notes=f"Empty/available farm land reactivated by {op_name}."
+        )
+        log_action(request, "Farm Reactivated", f"Farm '{farm.land_name}' was reactivated.", icon_class="ri-play-circle-line", bg_color="success")
+        return JsonResponse({
+            'success': True,
+            'is_inactive': False,
+            'farm_state': _get_farm_action_state(farm, farmer_prof),
+            'message': f"Farm '{farm.land_name}' has been reactivated!"
+        })
+
+    return JsonResponse({'success': False, 'error': 'Invalid action.'}, status=400)
+
+
+@csrf_exempt
+def request_activation_api(request):
+    """
+    Allows Farmer or assigned Manager to send an activation request to Super Admin
+    for an inactive locked Farm or Crop (e.g. crops with consumption entries).
+    """
+    from apps.farmer.models import ActivationRequest, CropSplit, Farm
+    from auth.models import SystemNotification
+
+    if request.method != "POST":
+        return JsonResponse({'success': False, 'error': 'Invalid request method.'}, status=405)
+
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
+    if not farmer_prof:
+        return JsonResponse({'success': False, 'error': 'Farmer profile not found.'}, status=403)
+
+    target_type = (request.POST.get('target_type') or '').strip().lower()
+    reason = (request.POST.get('reason') or '').strip()
+
+    if target_type == 'crop':
+        split_id = request.POST.get('split_id')
+        if not split_id or not str(split_id).isdigit():
+            return JsonResponse({'success': False, 'error': 'Valid crop ID is required.'}, status=400)
+        split_qs = CropSplit.objects.filter(id=int(split_id), farm__farmer=farmer_prof)
+        if active_mgr:
+            split_qs = split_qs.filter(_manager_split_q(active_mgr)).distinct()
+        split = split_qs.first()
+        if not split:
+            return JsonResponse({'success': False, 'error': 'Crop not found or access denied.'}, status=404)
+        if split.stage != 'Inactive':
+            return JsonResponse({'success': False, 'error': 'This crop is already active.'})
+        if ActivationRequest.objects.filter(crop_split=split, target_type='crop', status='pending').exists():
+            return JsonResponse({'success': False, 'error': 'An activation request for this crop is already pending Admin review.'})
+
+        req_obj = ActivationRequest.objects.create(
+            farmer=farmer_prof,
+            requested_by_user=request.user,
+            requested_by_staff=active_mgr,
+            target_type='crop',
+            farm=split.farm,
+            crop_split=split,
+            reason=reason or 'Requesting Admin approval to reactivate this crop.',
+            status='pending',
+        )
+        crop_name = split.crop.name if split.crop else 'Crop'
+        requester = active_mgr.name if active_mgr else (request.user.get_full_name() or request.user.first_name or farmer_prof.mobile_number)
+        SystemNotification.objects.create(
+            user=None,
+            role_target='superadmin',
+            title='Crop Activation Request',
+            message=f"{requester} requested activation for inactive crop '{crop_name}' on farm '{split.farm.land_name}'.",
+            icon_class='ri-plant-line',
+            bg_color='warning',
+        )
+        log_action(request, "Activation Requested", f"Sent Admin activation request for crop '{crop_name}'.", icon_class="ri-mail-send-line", bg_color="warning")
+        return JsonResponse({
+            'success': True,
+            'request_id': req_obj.id,
+            'message': f"Activation request for '{crop_name}' has been sent to Admin for approval."
+        })
+
+    if target_type == 'farm':
         farm_id = request.POST.get('farm_id')
-        action = request.POST.get('action')
+        if not farm_id or not str(farm_id).isdigit():
+            return JsonResponse({'success': False, 'error': 'Valid farm ID is required.'}, status=400)
+        farm_qs = Farm.objects.filter(id=int(farm_id), farmer=farmer_prof)
+        if active_mgr:
+            farm_qs = farm_qs.filter(_manager_farm_q(active_mgr)).distinct()
+        farm = farm_qs.first()
+        if not farm:
+            return JsonResponse({'success': False, 'error': 'Farm not found or access denied.'}, status=404)
+        if not _is_farm_inactive(farm):
+            return JsonResponse({'success': False, 'error': 'This farm is already active.'})
+        if ActivationRequest.objects.filter(farm=farm, target_type='farm', status='pending').exists():
+            return JsonResponse({'success': False, 'error': 'An activation request for this farm is already pending Admin review.'})
 
-        if farm_id and farmer_prof:
-            try:
-                farm = Farm.objects.get(id=farm_id, farmer=farmer_prof)
-                land_name = farm.land_name
+        req_obj = ActivationRequest.objects.create(
+            farmer=farmer_prof,
+            requested_by_user=request.user,
+            requested_by_staff=active_mgr,
+            target_type='farm',
+            farm=farm,
+            reason=reason or 'Requesting Admin approval to reactivate this farm.',
+            status='pending',
+        )
+        requester = active_mgr.name if active_mgr else (request.user.get_full_name() or request.user.first_name or farmer_prof.mobile_number)
+        SystemNotification.objects.create(
+            user=None,
+            role_target='superadmin',
+            title='Farm Activation Request',
+            message=f"{requester} requested activation for inactive farm '{farm.land_name}'.",
+            icon_class='ri-landscape-line',
+            bg_color='warning',
+        )
+        log_action(request, "Activation Requested", f"Sent Admin activation request for farm '{farm.land_name}'.", icon_class="ri-mail-send-line", bg_color="warning")
+        return JsonResponse({
+            'success': True,
+            'request_id': req_obj.id,
+            'message': f"Activation request for farm '{farm.land_name}' has been sent to Admin for approval."
+        })
 
-                # 1. Action: Mark as Inactive
-                if action == 'set_inactive':
-                    farm.health_indicator = 'Inactive'
-                    notes = str(farm.notes or '')
-                    if '[INACTIVE]' not in notes:
-                        notes = f"{notes} [INACTIVE]".strip()
-                    farm.notes = notes
-                    farm.save()
-
-                    # Inactivate any active crops on this farm as well
-                    for split in farm.splits.exclude(stage__in=['Inactive', 'Harvested', 'Sold']):
-                        split_notes = str(split.crop_notes or '')
-                        split_notes = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', split_notes).strip()
-                        split_notes = f"{split_notes} [PREV_STAGE:{split.stage}]".strip()
-                        split.crop_notes = split_notes
-                        split.stage = 'Inactive'
-                        split.save()
-
-                    active_mgr = get_active_manager_staff(request)
-                    op_name = active_mgr.name if active_mgr else (request.user.first_name or get_actor_name(request))
-                    FarmActivity.objects.create(
-                        farm=farm,
-                        activity_type="Other Land Care",
-                        asset_name=f"Farm '{land_name}' Inactivated",
-                        quantity_metric=f"{farm.total_area} Ac",
-                        operator_name=op_name,
-                        notes=f"Farm land marked Inactive by {op_name}."
-                    )
-                    log_action(request, "Farm Inactivated", f"Farm '{land_name}' marked as Inactive.", icon_class="ri-pause-circle-line", bg_color="warning")
-                    if is_ajax:
-                        return JsonResponse({
-                            'success': True,
-                            'inactivated': True,
-                            'message': f"Farm '{land_name}' has been marked as Inactive."
-                        })
-                    messages.success(request, f"Farm '{land_name}' has been marked as Inactive.")
-                    return redirect('farmer-farms')
-
-                # 2. Check for child module dependencies before allowing hard delete
-                # A) Crop splits
-                crop_count = farm.splits.count()
-
-                # B) Tasks
-                task_count = FarmTask.objects.filter(farm=farm).count()
-
-                # C) Resource Consumptions
-                stock_logs_count = InventoryStockLog.objects.filter(farm=farm).count()
-                consumption_acts_count = FarmActivity.objects.filter(
-                    farm=farm,
-                    activity_type="Resource Consumption"
-                ).count()
-                consumption_count = stock_logs_count + consumption_acts_count
-
-                # D) Expenses / Ledger Transactions
-                farm_tag = f"Farm ID: {farm.id}"
-                expense_count = LedgerTransaction.objects.filter(farmer=farmer_prof).filter(
-                    Q(farm=farm) | Q(tags__icontains=farm_tag) | Q(description__icontains=farm_tag)
-                ).count()
-
-                dependencies = []
-                if crop_count > 0:
-                    dependencies.append(f"{crop_count} Crop{'s' if crop_count > 1 else ''}")
-                if task_count > 0:
-                    dependencies.append(f"{task_count} Task{'s' if task_count > 1 else ''}")
-                if consumption_count > 0:
-                    dependencies.append(f"{consumption_count} Consumption log{'s' if consumption_count > 1 else ''}")
-                if expense_count > 0:
-                    dependencies.append(f"{expense_count} Expense transaction{'s' if expense_count > 1 else ''}")
-
-                # If ANY module record has been created, BLOCK hard deletion
-                if dependencies:
-                    dep_str = ", ".join(dependencies)
-                    err_msg = f"Cannot delete '{land_name}' because it has linked records ({dep_str}). You can mark it as Inactive instead."
-                    if is_ajax:
-                        return JsonResponse({
-                            'success': False,
-                            'has_dependencies': True,
-                            'dependencies': dependencies,
-                            'farm_id': farm.id,
-                            'land_name': land_name,
-                            'error': err_msg
-                        })
-                    messages.warning(request, err_msg)
-                    return redirect('farmer-farms')
-
-                # 3. Clean up setup logs and delete farm if NO dependencies exist
-                FarmActivity.objects.filter(farm=farm).delete()
-                farm.delete()
-                log_action(request, "Farm Deleted", f"Farm '{land_name}' was deleted.", icon_class="ri-delete-bin-line", bg_color="danger")
-                if is_ajax:
-                    return JsonResponse({'success': True, 'message': f"Farm '{land_name}' deleted successfully!"})
-                messages.success(request, "Farm deleted successfully!")
-            except Farm.DoesNotExist:
-                if is_ajax:
-                    return JsonResponse({'success': False, 'error': "Farm not found or you don't have permission."})
-                messages.error(request, "Farm not found or you don't have permission.")
-            except Exception as e:
-                if is_ajax:
-                    return JsonResponse({'success': False, 'error': str(e)})
-                messages.error(request, f"Error deleting farm: {str(e)}")
-    return redirect('farmer-farms')
+    return JsonResponse({'success': False, 'error': 'Invalid target type.'}, status=400)
 
 def update_farm(request):
     if request.method == "POST":
@@ -2590,13 +3076,21 @@ def update_farm(request):
     from django.shortcuts import redirect
     from apps.farmer.models import Farm
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         farm_id = request.POST.get('farm_id')
         if farm_id and farmer_prof:
             try:
-                farm = Farm.objects.get(id=farm_id, farmer=farmer_prof)
+                active_mgr = get_active_manager_staff(request)
+                farms = Farm.objects.filter(farmer=farmer_prof)
+                if active_mgr:
+                    from django.db.models import Q
+                    from apps.farmer.access import can_access_module, denied_module_response
+                    if not can_access_module(request, 'Farms'):
+                        return denied_module_response(request, 'Farms')
+                    farms = farms.filter(Q(managers=active_mgr) | Q(created_by_staff=active_mgr)).distinct()
+                farm = farms.get(id=farm_id)
 
                 # --- Acreage Validation Logic for Update ---
                 import re
@@ -2614,18 +3108,20 @@ def update_farm(request):
                         match_acre = re.search(r'[\d\.]+', max_acres_str)
                         if match_acre:
                             max_acres = float(match_acre.group())
-                            other_farms = Farm.objects.filter(farmer=farmer_prof).exclude(id=farm.id)
-                            other_farms_area = 0.0
-                            for f_obj in other_farms:
-                                farm_area_match = re.search(r'[\d\.]+', str(f_obj.total_area))
-                                if farm_area_match:
-                                    other_farms_area += float(farm_area_match.group())
+                            is_this_inactive = _is_farm_inactive(farm)
+                            if not is_this_inactive:
+                                other_active_farms = Farm.objects.filter(farmer=farmer_prof).exclude(id=farm.id).exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]')
+                                other_farms_area = 0.0
+                                for f_obj in other_active_farms:
+                                    farm_area_match = re.search(r'[\d\.]+', str(f_obj.total_area))
+                                    if farm_area_match:
+                                        other_farms_area += float(farm_area_match.group())
 
-                            # Check quota only if user is expanding the farm area
-                            if new_area > old_area and (other_farms_area + new_area) > max_acres:
-                                available_acres = max(0.0, max_acres - other_farms_area)
-                                messages.error(request, f"Cannot update to {new_area} acres. Your package allows a maximum of {max_acres} acres (Available: {available_acres:.1f} acres).")
-                                return redirect('farmer-farms')
+                                # Check quota only if user is expanding the active farm area
+                                if new_area > old_area and (other_farms_area + new_area) > (max_acres + 0.001):
+                                    available_acres = max(0.0, max_acres - other_farms_area)
+                                    messages.error(request, f"Cannot update to {new_area} acres. Your package allows a maximum of {max_acres:g} acres (Available: {available_acres:.1f} acres).")
+                                    return redirect('farmer-farms')
                 # --------------------------------
 
                 farm.land_name = request.POST.get("land_name")
@@ -2672,7 +3168,7 @@ def update_farm(request):
                 farm.soil_ph = request.POST.get("soil_ph")
                 farm.irrigation_type = request.POST.get("irrigation_type")
                 health_indicator = request.POST.get("health_indicator")
-                farm.health_indicator = health_indicator if health_indicator else "Good"
+                farm.health_indicator = health_indicator or ""
 
                 adv_data = parse_farm_advance_fields(request, existing_farm=farm)
                 farm.notes = adv_data["notes"]
@@ -2687,6 +3183,9 @@ def update_farm(request):
                 farm.water_sources = adv_data["water_sources"]
                 farm.electricity_details = adv_data["electricity_details"]
                 farm.farm_documents = adv_data["farm_documents"]
+
+                if not active_mgr:
+                    farm.managers.set(request.POST.getlist("managers"))
 
                 farm.save()
 
@@ -2706,16 +3205,16 @@ def farm_profile_api(request, farm_id):
 
     try:
         if active_mgr:
-            mgr_farm_filter = Q(created_by_staff=active_mgr) | Q(splits__supervisors=active_mgr) | Q(splits__supervisor=active_mgr)
+            mgr_farm_filter = _manager_farm_q(active_mgr)
             farm = Farm.objects.filter(id=farm_id, farmer=farmer_prof).filter(mgr_farm_filter).distinct().first()
             if not farm:
                 return JsonResponse({'success': False, 'error': 'Farm not found or access denied.'}, status=404)
-            splits_qs = farm.splits.filter(
-                Q(supervisors=active_mgr) | Q(supervisor=active_mgr) | Q(farm__created_by_staff=active_mgr)
-            ).distinct()
+            splits_qs = farm.splits.filter(_manager_split_q(active_mgr)).distinct()
+            can_edit_land = Farm.objects.filter(id=farm.id, farmer=farmer_prof).filter(Q(managers=active_mgr) | Q(created_by_staff=active_mgr)).exists()
         else:
             farm = Farm.objects.get(id=farm_id, farmer=farmer_prof)
             splits_qs = farm.splits.all()
+            can_edit_land = True
 
         splits_models = {cs.id: cs for cs in splits_qs.prefetch_related('supervisors', 'supervisor')}
         splits = list(splits_qs.order_by('-id').values(
@@ -2739,9 +3238,24 @@ def farm_profile_api(request, farm_id):
                 split['supervisor_names'] = [s.name for s in sup_list]
                 if sup_list:
                     split['supervisor__name'] = ', '.join([s.name for s in sup_list])
+                sp_state = _get_crop_action_state(cs_obj, farmer_prof)
+                split['has_actions'] = sp_state['has_actions']
+                split['has_consumption'] = sp_state['has_consumption']
+                split['action_reasons'] = sp_state['action_reasons']
+                split['is_permanently_inactive'] = sp_state['is_permanently_inactive']
+                split['requires_admin_activation'] = sp_state['requires_admin_activation']
+                split['has_pending_activation_request'] = sp_state['has_pending_activation_request']
+                split['can_reactivate'] = sp_state['can_reactivate']
             else:
                 split['supervisor_ids'] = [split['supervisor_id']] if split.get('supervisor_id') else []
                 split['supervisor_names'] = [split['supervisor__name']] if split.get('supervisor__name') else []
+                split['has_actions'] = False
+                split['has_consumption'] = False
+                split['action_reasons'] = []
+                split['is_permanently_inactive'] = False
+                split['requires_admin_activation'] = False
+                split['has_pending_activation_request'] = False
+                split['can_reactivate'] = (split.get('stage') == 'Inactive')
 
             split['start_date_formatted'] = split['start_date'].strftime('%Y-%m-%d') if split['start_date'] else ''
             if split['yield_tons'] is not None:
@@ -2750,7 +3264,7 @@ def farm_profile_api(request, farm_id):
             if split['expected_yield'] is not None:
                 ey_val = float(split['expected_yield'])
                 split['expected_yield'] = int(ey_val) if ey_val.is_integer() else ey_val
-            split['is_completed'] = bool(split.get('crop_notes') and '[ALL_FLUSHES_COMPLETED]' in split['crop_notes'])
+            split['is_completed'] = bool(cs_obj and cs_obj.is_completed)
             if split['price_per_mt'] is not None:
                 p_val = float(split['price_per_mt'])
                 split['price_per_mt'] = int(p_val) if p_val.is_integer() else p_val
@@ -2846,7 +3360,8 @@ def farm_profile_api(request, farm_id):
         total_consumption_value = float(total_consumption_value)
 
         tasks = []
-        for t in farm.tasks.all().order_by('-created_at', '-id'):
+        farm_tasks_qs = farm.tasks.filter(_manager_task_q(active_mgr)).distinct().order_by('-created_at', '-id') if active_mgr else farm.tasks.all().order_by('-created_at', '-id')
+        for t in farm_tasks_qs:
             worker_list = [{'id': w.id, 'name': w.name} for w in t.assigned_workers.all()]
             if not worker_list and t.assigned_worker:
                 worker_list = [{'id': t.assigned_worker.id, 'name': t.assigned_worker.name}]
@@ -2860,6 +3375,7 @@ def farm_profile_api(request, farm_id):
                 'task_category_name': t.task_category.name if t.task_category else '',
                 'work_timeline': t.work_timeline or 'Full Day',
                 'associated_split_id': t.associated_split.id if t.associated_split else None,
+                'split_stage': t.associated_split.stage if t.associated_split else '',
                 'crop_name': t.associated_split.crop.name if t.associated_split and t.associated_split.crop else '',
                 'assigned_worker__name': ', '.join([w['name'] for w in worker_list]) if worker_list else '',
                 'assigned_workers': worker_list,
@@ -2879,8 +3395,12 @@ def farm_profile_api(request, farm_id):
             })
 
         from apps.farmer.models import FarmerStaff, LedgerTransaction
-        workers = list(FarmerStaff.objects.filter(farmer=farmer_prof).values('id', 'name', 'role'))
-        managers = list(FarmerStaff.objects.filter(farmer=farmer_prof).filter(Q(is_role_manager=True) | Q(role__iexact='Manager')).values('id', 'name', 'role'))
+        if active_mgr:
+            workers = list(FarmerStaff.objects.filter(farmer=farmer_prof, status="0").filter(_manager_staff_q(active_mgr)).distinct().order_by('name').values('id', 'name', 'role'))
+            managers = list(FarmerStaff.objects.filter(farmer=farmer_prof, id=active_mgr.id, status="0").values('id', 'name', 'role', 'is_role_manager'))
+        else:
+            workers = list(FarmerStaff.objects.filter(farmer=farmer_prof, status="0").order_by('name').values('id', 'name', 'role'))
+            managers = list(FarmerStaff.objects.filter(farmer=farmer_prof, status="0").filter(_manager_role_q()).order_by('name').values('id', 'name', 'role', 'is_role_manager'))
 
         try:
             from apps.farmer.recurring_utils import process_recurring_expenses
@@ -2974,11 +3494,9 @@ def farm_profile_api(request, farm_id):
 
         active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first() if farmer_prof else None
         max_crops = "unlimited"
-        current_active_crops_qs = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(stage='Inactive')
+        current_active_crops_qs = CropSplit.objects.filter(farm__farmer=farmer_prof).filter(CropSplit.active_condition())
         if active_mgr:
-            current_active_crops_qs = current_active_crops_qs.filter(
-                Q(supervisors=active_mgr) | Q(supervisor=active_mgr) | Q(farm__created_by_staff=active_mgr)
-            ).distinct()
+            current_active_crops_qs = current_active_crops_qs.filter(_manager_split_q(active_mgr)).distinct()
         current_active_crops = current_active_crops_qs.count() if farmer_prof else 0
         crop_limit_reached = False
         if active_sub and active_sub.package:
@@ -2990,6 +3508,13 @@ def farm_profile_api(request, farm_id):
                     max_crops = str(max_crops_val)
                     crop_limit_reached = (current_active_crops >= max_crops_val)
 
+        total_farm_allocated = float(
+            farm.splits.filter(CropSplit.active_condition()).aggregate(Sum('acreage'))['acreage__sum'] or 0.0
+        )
+        total_farm_unallocated = max(0.0, float(farm.total_area or 0.0) - total_farm_allocated)
+
+        farm_state = _get_farm_action_state(farm, farmer_prof)
+
         return JsonResponse({
             'success': True,
             'is_acting_as_manager': bool(active_mgr),
@@ -2997,9 +3522,20 @@ def farm_profile_api(request, farm_id):
                 'id': farm.id,
                 'name': farm.land_name,
                 'area': farm.total_area,
+                'allocated_area': round(total_farm_allocated, 2),
+                'unallocated_area': round(total_farm_unallocated, 2),
                 'lat': farm.latitude,
                 'long': farm.longitude,
                 'health': farm.health_indicator,
+                'is_inactive': farm_state['is_inactive'],
+                'is_empty': farm_state['is_empty'],
+                'can_farmer_reactivate': farm_state['can_farmer_reactivate'],
+                'can_edit_land': can_edit_land,
+                'requires_admin_activation': farm_state['requires_admin_activation'],
+                'has_pending_activation_request': farm_state['has_pending_activation_request'],
+                'action_reasons': farm_state['action_reasons'],
+                'manager_ids': farm.manager_ids_list,
+                'manager_names': farm.manager_names,
             },
             'splits': splits,
             'activities': activities,
@@ -3024,14 +3560,16 @@ def get_manager_crops_api(request):
     """
     Returns list of managers and all farms & crop splits for assignment configuration.
     """
-    farmer_prof = get_farmer_profile(request.user)
+    if get_active_manager_staff(request):
+        return JsonResponse({'success': False, 'error': 'Only Farm Owners can view or configure manager assignments.'}, status=403)
+    farmer_prof = get_farmer_profile(request)
     if not farmer_prof:
         return JsonResponse({'success': False, 'error': 'Farmer profile not found.'}, status=403)
 
     from apps.farmer.models import Farm, CropSplit, FarmerStaff
     from django.db.models import Q
 
-    managers_qs = FarmerStaff.objects.filter(farmer=farmer_prof).filter(
+    managers_qs = FarmerStaff.objects.filter(farmer=farmer_prof, status="0").filter(
         Q(is_role_manager=True) | Q(role__iexact='Manager')
     ).order_by('name')
 
@@ -3048,10 +3586,10 @@ def get_manager_crops_api(request):
     managers_data = []
     for m in managers_qs:
         assigned_crops_cnt = CropSplit.objects.filter(farm__farmer=farmer_prof).filter(
-            Q(supervisors=m) | Q(supervisor=m)
+            _manager_split_q(m)
         ).distinct().count()
         assigned_farms_cnt = Farm.objects.filter(farmer=farmer_prof).filter(
-            Q(created_by_staff=m) | Q(splits__supervisors=m) | Q(splits__supervisor=m)
+            _manager_farm_q(m)
         ).distinct().count()
         managers_data.append({
             'id': m.id,
@@ -3136,7 +3674,9 @@ def save_manager_crops_api(request):
     if request.method != "POST":
         return JsonResponse({'success': False, 'error': 'POST method required.'}, status=405)
 
-    farmer_prof = get_farmer_profile(request.user)
+    if get_active_manager_staff(request):
+        return JsonResponse({'success': False, 'error': 'Only Farm Owners can configure manager assignments.'}, status=403)
+    farmer_prof = get_farmer_profile(request)
     if not farmer_prof:
         return JsonResponse({'success': False, 'error': 'Farmer profile not found.'}, status=403)
 
@@ -3154,7 +3694,7 @@ def save_manager_crops_api(request):
         if not manager_id:
             return JsonResponse({'success': False, 'error': 'Manager selection is required.'}, status=400)
 
-        manager = FarmerStaff.objects.filter(id=manager_id, farmer=farmer_prof).filter(
+        manager = FarmerStaff.objects.filter(id=manager_id, farmer=farmer_prof, status="0").filter(
             Q(is_role_manager=True) | Q(role__iexact='Manager')
         ).first()
 
@@ -3212,9 +3752,7 @@ def save_manager_crops_api(request):
         # 3. Get distinct lands where this manager now has crops
         assigned_lands_count = Farm.objects.filter(
             farmer=farmer_prof
-        ).filter(
-            Q(created_by_staff=manager) | Q(splits__supervisors=manager) | Q(splits__supervisor=manager)
-        ).distinct().count()
+        ).filter(_manager_farm_q(manager)).distinct().count()
 
         log_action(
             request,
@@ -3308,23 +3846,42 @@ def parse_crop_split_fields(request):
 
 def add_crop_split(request):
     from django.contrib import messages
+    from django.db.models import Q, Sum
     from django.http import JsonResponse
     from django.shortcuts import redirect
     from apps.farmer.models import CropSplit, Farm
     from apps.superadmin.models import Crop, CropType
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
     is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.POST.get('is_ajax') == 'true'
 
     if request.method == "POST":
         farm_id = request.POST.get('farm_id')
         if farm_id and farmer_prof:
             try:
-                farm = Farm.objects.get(id=farm_id, farmer=farmer_prof)
+                if active_mgr:
+                    mgr_farm_filter = _manager_farm_q(active_mgr)
+                    farm = Farm.objects.filter(id=farm_id, farmer=farmer_prof).filter(mgr_farm_filter).distinct().first()
+                    if not farm:
+                        err_msg = "Farm not found or access denied."
+                        if is_ajax: return JsonResponse({'success': False, 'error': err_msg}, status=403)
+                        messages.error(request, err_msg)
+                        return redirect('farmer-farms')
+                else:
+                    farm = Farm.objects.get(id=farm_id, farmer=farmer_prof)
+                farm_inact = _reject_if_farm_inactive(farm)
+                if farm_inact:
+                    if is_ajax:
+                        return farm_inact
+                    messages.error(request, f"Farm '{farm.land_name}' is currently Inactive (View-Only). Activate the farm before adding crops.")
+                    return redirect('farmer-farms')
                 crop_id = request.POST.get('crop_type') or request.POST.get('crop_id')
                 custom_crop_name = (request.POST.get('crop_name') or '').strip()
                 if not crop_id and custom_crop_name:
                     default_ct = CropType.objects.first()
+                    if not default_ct:
+                        default_ct, _ = CropType.objects.get_or_create(name='General', defaults={'is_active': True})
                     crop_obj, _ = Crop.objects.get_or_create(
                         name=custom_crop_name,
                         defaults={'crop_type': default_ct, 'is_active': True}
@@ -3340,15 +3897,14 @@ def add_crop_split(request):
                 acreage = request.POST.get('acreage') or request.POST.get('crop_area') or '1'
                 duration = request.POST.get('growth_duration') or request.POST.get('duration_min') or 90
                 raw_supervisors = request.POST.getlist('supervisors') or request.POST.getlist('supervisor')
-                supervisor_ids = [int(s) for s in raw_supervisors if str(s).isdigit() and int(s) > 0]
-                active_mgr = get_active_manager_staff(request)
-                if active_mgr and active_mgr.id not in supervisor_ids:
-                    supervisor_ids.append(active_mgr.id)
+                if active_mgr:
+                    supervisor_ids = [active_mgr.id]
+                else:
+                    supervisor_ids = [int(s) for s in raw_supervisors if str(s).isdigit() and int(s) > 0]
                 primary_supervisor_id = supervisor_ids[0] if supervisor_ids else None
 
                 # Check Crop count limit
                 import re
-                from django.db.models import Sum
 
                 active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
                 if not active_sub or not active_sub.package:
@@ -3362,7 +3918,7 @@ def add_crop_split(request):
                     match_crop = re.search(r'[\d]+', max_crops_str)
                     if match_crop:
                         max_crops = int(match_crop.group())
-                        current_crop_count = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(stage='Inactive').count()
+                        current_crop_count = CropSplit.objects.filter(farm__farmer=farmer_prof).filter(CropSplit.active_condition()).count()
                         if current_crop_count >= max_crops:
                             err_msg = f"Cannot add crop segment. Your package allows a maximum of {max_crops} active crops. Please inactivate another crop first."
                             if is_ajax: return JsonResponse({'success': False, 'error': err_msg})
@@ -3375,7 +3931,7 @@ def add_crop_split(request):
                 except ValueError:
                     split_acreage = 0.0
 
-                allocated = CropSplit.objects.filter(farm=farm).exclude(stage__in=['Harvested', 'Sold', 'Inactive']).aggregate(Sum('acreage'))['acreage__sum'] or 0.0
+                allocated = CropSplit.objects.filter(farm=farm).filter(CropSplit.active_condition()).aggregate(Sum('acreage'))['acreage__sum'] or 0.0
                 unallocated = float(farm.total_area) - float(allocated)
 
                 if split_acreage > (unallocated + 0.001):
@@ -3440,7 +3996,7 @@ def add_crop_split(request):
                     from apps.superadmin.models import CropBlueprint
 
                     # We get the blueprint by the exact crop name
-                    blueprint = CropBlueprint.objects.filter(crop_name__iexact=crop_split.crop.name, farmer__isnull=True).first()
+                    blueprint = CropBlueprint.objects.filter(crop_name__iexact=crop_split.crop.name, farmer__isnull=True).first() if (crop_split.crop and crop_split.crop.name) else None
                     if blueprint:
                         base_date = crop_split.start_date or date.today()
                         for stage in blueprint.stages.all():
@@ -3474,14 +4030,32 @@ def edit_crop_split(request):
     from apps.farmer.models import CropSplit, Farm
     from apps.superadmin.models import Crop, CropType
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
     is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.POST.get('is_ajax') == 'true'
 
     if request.method == "POST":
         split_id = request.POST.get('split_id')
         if split_id and farmer_prof:
             try:
-                split = CropSplit.objects.get(id=split_id, farm__farmer=farmer_prof)
+                if active_mgr:
+                    split = CropSplit.objects.filter(id=split_id, farm__farmer=farmer_prof).filter(_manager_split_q(active_mgr)).distinct().first()
+                    if not split:
+                        err_msg = "Crop not found or access denied."
+                        if is_ajax:
+                            return JsonResponse({'success': False, 'error': err_msg}, status=403)
+                        messages.error(request, err_msg)
+                        return redirect('farmer-farms')
+                else:
+                    split = CropSplit.objects.get(id=split_id, farm__farmer=farmer_prof)
+                err = _inactive_crop_error(split)
+                if split.is_completed or _is_farm_inactive(split.farm):
+                    err = "Inactive crops are view-only."
+                if err:
+                    if is_ajax:
+                        return JsonResponse({'success': False, 'error': err})
+                    messages.error(request, err)
+                    return redirect('farmer-farms')
                 farm = split.farm
 
                 crop_id = request.POST.get('crop_type') or request.POST.get('crop_id')
@@ -3507,7 +4081,7 @@ def edit_crop_split(request):
                         new_acreage = float(split.acreage)
 
                     from django.db.models import Sum
-                    other_splits_area = CropSplit.objects.filter(farm=farm).exclude(id=split.id).exclude(stage__in=['Harvested', 'Sold', 'Inactive']).aggregate(Sum('acreage'))['acreage__sum'] or 0.0
+                    other_splits_area = CropSplit.objects.filter(farm=farm).exclude(id=split.id).filter(CropSplit.active_condition()).aggregate(Sum('acreage'))['acreage__sum'] or 0.0
                     available = float(farm.total_area) - float(other_splits_area)
                     if new_acreage > (available + 0.001):
                         err_msg = f"Acreage exceeds available land on this farm. Available: {max(0.0, available):.2f} Acres"
@@ -3526,18 +4100,19 @@ def edit_crop_split(request):
                         pass
                 if method:
                     split.cultivation_method = method
-                raw_supervisors = request.POST.getlist('supervisors') or request.POST.getlist('supervisor')
-                if raw_supervisors:
-                    supervisor_ids = [int(s) for s in raw_supervisors if str(s).isdigit() and int(s) > 0]
-                    split.supervisors.set(supervisor_ids)
-                    split.supervisor_id = supervisor_ids[0] if supervisor_ids else None
-                elif supervisor_id is not None:
-                    split.supervisor_id = supervisor_id if (str(supervisor_id).isdigit() and int(supervisor_id) > 0) else None
-                    if split.supervisor_id:
-                        split.supervisors.set([split.supervisor_id])
-                    else:
-                        split.supervisors.clear()
-                if stage and stage in ['Sown', 'Vegetative', 'Flowering', 'Yield', 'Harvested', 'Sold', 'Inactive']:
+                if not active_mgr:
+                    raw_supervisors = request.POST.getlist('supervisors') or request.POST.getlist('supervisor')
+                    if raw_supervisors:
+                        supervisor_ids = [int(s) for s in raw_supervisors if str(s).isdigit() and int(s) > 0]
+                        split.supervisors.set(supervisor_ids)
+                        split.supervisor_id = supervisor_ids[0] if supervisor_ids else None
+                    elif supervisor_id is not None:
+                        split.supervisor_id = supervisor_id if (str(supervisor_id).isdigit() and int(supervisor_id) > 0) else None
+                        if split.supervisor_id:
+                            split.supervisors.set([split.supervisor_id])
+                        else:
+                            split.supervisors.clear()
+                if not split.is_completed and stage in ['Sown', 'Vegetative', 'Flowering', 'Yield', 'Inactive']:
                     split.stage = stage
 
                 adv_fields = parse_crop_split_fields(request)
@@ -3627,7 +4202,8 @@ def advance_crop_split(request):
     from django.http import JsonResponse
     from apps.farmer.models import CropSplit
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     if request.method == "POST":
         split_id = request.POST.get('split_id')
@@ -3636,13 +4212,32 @@ def advance_crop_split(request):
         action = request.POST.get('action')
         mark_completed = request.POST.get('mark_completed') == 'true' or action == 'complete'
         reset_batches = request.POST.get('reset_batches') == 'true'
+        confirm_inactive = request.POST.get('confirm_inactive') == 'true'
 
         if split_id and farmer_prof:
             try:
-                split = CropSplit.objects.select_for_update().get(id=split_id, farm__farmer=farmer_prof)
+                split_qs = CropSplit.objects.select_for_update().filter(id=split_id, farm__farmer=farmer_prof)
+                if active_mgr:
+                    if not CropSplit.objects.filter(id=split_id, farm__farmer=farmer_prof).filter(_manager_split_q(active_mgr)).exists():
+                        return JsonResponse({'success': False, 'error': 'Crop not found or access denied.'}, status=403)
+                split = split_qs.get()
+                if _is_farm_inactive(split.farm):
+                    return JsonResponse({'success': False, 'error': f"Farm '{split.farm.land_name}' is Inactive (View-Only). Activate the farm first."})
                 crop_name = split.crop.name if split.crop else 'Crop'
+                action_state = _get_crop_action_state(split, farmer_prof)
+                is_status_toggle = action in ['toggle_status', 'set_active', 'set_inactive'] or target_stage in ['Active', 'Inactive']
+
+                if split.stage == 'Inactive' and not is_status_toggle:
+                    return JsonResponse({'success': False, 'error': _inactive_crop_error(split)})
+
+                if target_stage == 'Harvested' and not mark_completed:
+                    return JsonResponse({'success': False, 'error': 'Use Finalize Harvest at Yield stage.'}, status=400)
+                if is_status_toggle and split.is_completed:
+                    return JsonResponse({'success': False, 'error': 'Completed crops are inactive.'}, status=400)
 
                 if mark_completed:
+                    if split.stage not in ('Harvested', 'Sold'):
+                        return JsonResponse({'success': False, 'error': 'Finalize the harvest before completing the crop.'}, status=400)
                     split.stage = 'Harvested'
                     current_notes = str(split.crop_notes or '')
                     if '[ALL_FLUSHES_COMPLETED]' not in current_notes:
@@ -3660,9 +4255,32 @@ def advance_crop_split(request):
                     })
 
                 # 1. Handle Active / Inactive switch toggle specifically
-                if action in ['toggle_status', 'set_active', 'set_inactive'] or target_stage in ['Active', 'Inactive']:
+                if is_status_toggle:
                     is_activating = (action == 'set_active') or (target_stage == 'Active') or (action == 'toggle_status' and split.stage == 'Inactive')
                     if is_activating:
+                        # Block reactivation if crop has recorded actions (becomes permanently Inactive)
+                        if action_state['has_actions']:
+                            reasons_str = ', '.join(action_state['action_reasons'])
+                            return JsonResponse({
+                                'success': False,
+                                'is_permanently_inactive': True,
+                                'can_reactivate': False,
+                                'error': f"'{crop_name}' has recorded actions ({reasons_str}) and was marked Inactive. Once made Inactive after actions have been recorded, a crop cannot be reactivated."
+                            })
+                        if split.stage != 'Inactive':
+                            return JsonResponse({
+                                'success': True,
+                                'is_active': True,
+                                'stage': split.stage,
+                                'new_stage': split.stage,
+                                'has_actions': action_state['has_actions'],
+                                'action_reasons': action_state['action_reasons'],
+                                'is_permanently_inactive': False,
+                                'can_reactivate': False,
+                                'current_flush': split.current_flush,
+                                'harvest_type': split.harvest_type,
+                            })
+
                         # Check subscription limit for active crops
                         active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
                         if active_sub and active_sub.package:
@@ -3671,7 +4289,7 @@ def advance_crop_split(request):
                                 match_crop = re.search(r'\d+', max_crops_str)
                                 if match_crop:
                                     max_crops = int(match_crop.group())
-                                    current_active_crops = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(id=split.id).exclude(stage='Inactive').count()
+                                    current_active_crops = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(id=split.id).filter(CropSplit.active_condition()).count()
                                     if current_active_crops >= max_crops:
                                         return JsonResponse({
                                             'success': False,
@@ -3682,15 +4300,17 @@ def advance_crop_split(request):
                                         })
 
                         # Restore previous stage if saved, else target_stage or default 'Sown'
-                        notes = str(split.crop_notes or '')
+                        notes = re.sub(r'\[DOWNGRADE_INACTIVE\]', '', str(split.crop_notes or '')).strip()
                         m_prev = re.search(r'\[PREV_STAGE:([^\]]+)\]', notes)
                         if m_prev:
                             restored_stage = m_prev.group(1).strip()
                             split.crop_notes = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', notes).strip()
                         elif target_stage and target_stage in ['Sown', 'Vegetative', 'Flowering', 'Yield', 'Harvested']:
                             restored_stage = target_stage
+                            split.crop_notes = notes
                         else:
                             restored_stage = 'Sown'
+                            split.crop_notes = notes
 
                         split.stage = restored_stage
                         split.save()
@@ -3712,11 +4332,25 @@ def advance_crop_split(request):
                             'is_active': True,
                             'stage': split.stage,
                             'new_stage': split.stage,
+                            'has_actions': action_state['has_actions'],
+                            'action_reasons': action_state['action_reasons'],
+                            'is_permanently_inactive': False,
+                            'can_reactivate': False,
                             'current_flush': split.current_flush,
                             'harvest_type': split.harvest_type,
                             'message': f"Crop activated in stage '{split.stage}'."
                         })
                     else:
+                        if split.stage != 'Inactive' and action_state['has_actions'] and not confirm_inactive:
+                            reasons_str = ', '.join(action_state['action_reasons'])
+                            return JsonResponse({
+                                'success': False,
+                                'requires_confirmation': True,
+                                'crop_name': crop_name,
+                                'action_reasons': action_state['action_reasons'],
+                                'error': f"'{crop_name}' has recorded actions ({reasons_str}). Once marked Inactive, it cannot be reactivated."
+                            })
+
                         # Deactivate crop -> Inactive
                         notes = str(split.crop_notes or '')
                         notes = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', notes).strip()
@@ -3738,11 +4372,16 @@ def advance_crop_split(request):
                             notes=f"Crop cultivation set to Inactive by {op_name} | CropSplit #{split.id}."
                         )
                         log_action(request, "Crop Inactivated", f"Crop '{crop_name}' status set to Inactive in '{split.farm.land_name}'.", icon_class="ri-pause-circle-line", bg_color="secondary")
+                        perm_inactive = bool(action_state['has_actions'])
                         return JsonResponse({
                             'success': True,
                             'is_active': False,
                             'stage': 'Inactive',
                             'new_stage': 'Inactive',
+                            'has_actions': action_state['has_actions'],
+                            'action_reasons': action_state['action_reasons'],
+                            'is_permanently_inactive': perm_inactive,
+                            'can_reactivate': not perm_inactive,
                             'current_flush': split.current_flush,
                             'harvest_type': split.harvest_type,
                             'message': "Crop marked as Inactive."
@@ -3765,21 +4404,29 @@ def advance_crop_split(request):
                             'error': f"'{crop_name}' is a Single Harvest crop and has already been harvested. It cannot re-enter '{target_stage}'."
                         })
 
-                    # Prevent Multiple Harvest crops from jumping stages once Harvested without next flush
+                    # Prevent Multiple Harvest crops from jumping stages once Harvested without next harvest
                     if is_multi and split.stage in ['Harvested', 'Sold'] and target_stage != split.stage and not next_flush:
                         return JsonResponse({
                             'success': False,
-                            'error': f"'{crop_name}' Flush #{split.current_flush} has already been harvested. Please use Next Flush Options to initiate the next cycle."
+                            'error': f"'{crop_name}' Harvest #{split.current_flush} has already been harvested. Please use Next Harvest Options to initiate the next cycle."
                         })
 
                     if split.crop_notes and '[ALL_FLUSHES_COMPLETED]' in split.crop_notes and target_stage != 'Harvested':
                         return JsonResponse({
                             'success': False,
-                            'error': f"All harvest flushes for '{crop_name}' have been completed. Cultivation is finished."
+                            'error': f"All harvests for '{crop_name}' have been completed. Cultivation is finished."
                         })
 
                     # If currently Inactive and transitioning to an active stage, check crop limit
                     if split.stage == 'Inactive' and target_stage != 'Inactive':
+                        if action_state['has_actions']:
+                            reasons_str = ', '.join(action_state['action_reasons'])
+                            return JsonResponse({
+                                'success': False,
+                                'is_permanently_inactive': True,
+                                'can_reactivate': False,
+                                'error': f"'{crop_name}' has recorded actions ({reasons_str}) and was marked Inactive. Once made Inactive after actions have been recorded, a crop cannot be reactivated."
+                            })
                         active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
                         if active_sub and active_sub.package:
                             max_crops_str = str(active_sub.package.my_crop or '').lower().strip()
@@ -3787,7 +4434,7 @@ def advance_crop_split(request):
                                 match_crop = re.search(r'\d+', max_crops_str)
                                 if match_crop:
                                     max_crops = int(match_crop.group())
-                                    current_active_crops = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(id=split.id).exclude(stage='Inactive').count()
+                                    current_active_crops = CropSplit.objects.filter(farm__farmer=farmer_prof).exclude(id=split.id).filter(CropSplit.active_condition()).count()
                                     if current_active_crops >= max_crops:
                                         return JsonResponse({
                                             'success': False,
@@ -3815,7 +4462,7 @@ def advance_crop_split(request):
                     active_mgr = get_active_manager_staff(request)
                     op_name = active_mgr.name if active_mgr else (request.user.first_name or (split.supervisor.name if split.supervisor else get_actor_name(request)))
                     h_type = split.harvest_type or 'Single Harvest'
-                    flush_str = f"Flush #{split.current_flush}" if (split.harvest_type in ['multiple', 'Multiple Harvest']) else ""
+                    flush_str = f"Harvest #{split.current_flush}" if (split.harvest_type in ['multiple', 'Multiple Harvest']) else ""
                     FarmActivity.objects.create(
                         farm=split.farm,
                         activity_type="Other Land Care",
@@ -3854,7 +4501,7 @@ def advance_crop_split(request):
                             notes=f"Successfully advanced crop cultivation stage to '{split.stage}' by {op_name} | CropSplit #{split.id}."
                         )
 
-                        log_action(request, "Crop Stage Advanced", f"Crop '{split.crop.name}' stage advanced to '{split.stage}' in '{split.farm.land_name}'.", icon_class="ri-refresh-line", bg_color="info")
+                        log_action(request, "Crop Stage Advanced", f"Crop '{split.crop.name if split.crop else 'Crop'}' stage advanced to '{split.stage}' in '{split.farm.land_name}'.", icon_class="ri-refresh-line", bg_color="info")
                         return JsonResponse({'success': True, 'stage': split.stage, 'new_stage': split.stage, 'harvest_type': split.harvest_type})
                 return JsonResponse({'success': False, 'error': 'Cannot advance further.'})
             except CropSplit.DoesNotExist:
@@ -3862,12 +4509,14 @@ def advance_crop_split(request):
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
 @csrf_exempt
+@transaction.atomic
 def finalize_harvest_api(request):
     from django.http import JsonResponse
     from apps.farmer.models import CropSplit
     import json
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     if request.method == "POST":
         split_id = request.POST.get('split_id')
@@ -3878,7 +4527,21 @@ def finalize_harvest_api(request):
 
         if split_id and farmer_prof:
             try:
-                split = CropSplit.objects.get(id=split_id, farm__farmer=farmer_prof)
+                split_qs = CropSplit.objects.filter(id=split_id, farm__farmer=farmer_prof)
+                if active_mgr:
+                    split_qs = split_qs.filter(_manager_split_q(active_mgr)).distinct()
+                split = split_qs.first()
+                if not split:
+                    return JsonResponse({'success': False, 'error': 'Crop not found or access denied.'}, status=403 if active_mgr else 404)
+                farm_inact = _reject_if_farm_inactive(split.farm)
+                if farm_inact:
+                    return farm_inact
+                inactive_resp = _reject_if_split_inactive(split)
+                if inactive_resp:
+                    return inactive_resp
+                split = CropSplit.objects.select_for_update().get(pk=split.pk)
+                if split.stage != 'Yield' or split.is_completed:
+                    return JsonResponse({'success': False, 'error': 'Harvest can only be finalized at Yield stage.'}, status=400)
                 curr_flush = split.current_flush or 1
                 completed_flush = curr_flush
                 split.stage = 'Harvested'
@@ -3944,7 +4607,7 @@ def finalize_harvest_api(request):
                 active_mgr = get_active_manager_staff(request)
                 op_name = active_mgr.name if active_mgr else (request.user.first_name or (split.supervisor.name if split.supervisor else get_actor_name(request)))
                 crop_title = split.crop.name if split.crop else 'Crop'
-                flush_label = f"Flush #{completed_flush}" if (split.harvest_type in ['multiple', 'Multiple Harvest']) else "Harvest"
+                flush_label = f"Harvest #{completed_flush}" if (split.harvest_type in ['multiple', 'Multiple Harvest']) else "Harvest"
                 FarmActivity.objects.create(
                     farm=split.farm,
                     activity_type="Other Land Care",
@@ -3979,7 +4642,8 @@ def sell_crop_split(request):
     import json
     import datetime
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     if request.method == "POST":
         try:
@@ -3987,7 +4651,15 @@ def sell_crop_split(request):
             if not split_id or not farmer_prof:
                 return JsonResponse({'success': False, 'error': 'Parameters missing.'})
 
+            if active_mgr and not CropSplit.objects.filter(id=split_id, farm__farmer=farmer_prof).filter(_manager_split_q(active_mgr)).exists():
+                return JsonResponse({'success': False, 'error': 'Crop not found or access denied.'}, status=403)
             split = CropSplit.objects.select_for_update().get(id=split_id, farm__farmer=farmer_prof)
+            farm_inact = _reject_if_farm_inactive(split.farm)
+            if farm_inact:
+                return farm_inact
+            inactive_resp = _reject_if_split_inactive(split)
+            if inactive_resp:
+                return inactive_resp
 
             yield_val_str = request.POST.get('yield')
             price_val_str = request.POST.get('price')
@@ -4192,16 +4864,19 @@ def sell_crop_split(request):
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
 @csrf_exempt
+@transaction.atomic
 def delete_crop_split(request):
     import re
     from django.http import JsonResponse
     from apps.farmer.models import CropSplit, FarmActivity, LedgerTransaction, FarmTask, InventoryStockLog
     from django.db.models import Q
 
-    if get_active_manager_staff(request):
-        return JsonResponse({'success': False, 'error': 'Managers do not have permission to modify crops.'})
+    from apps.farmer.access import can_access_module
+    manager = get_active_manager_staff(request)
+    if manager and not can_access_module(request, 'Farms'):
+        return JsonResponse({'success': False, 'error': 'Farm access is required.'}, status=403)
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
 
     if request.method == "POST":
         split_id = request.POST.get('split_id')
@@ -4209,13 +4884,28 @@ def delete_crop_split(request):
 
         if split_id and farmer_prof:
             try:
-                split = CropSplit.objects.get(id=split_id, farm__farmer=farmer_prof)
+                splits = CropSplit.objects.filter(pk=split_id, farm__farmer=farmer_prof)
+                if manager:
+                    if action == 'set_inactive':
+                        return JsonResponse({'success': False, 'error': 'Use the crop status control.'}, status=403)
+                    splits = splits.filter(pk__in=splits.filter(_manager_split_q(manager)).values('pk'))
+                split = splits.select_for_update().get()
                 crop_name = split.crop.name if split.crop else 'Crop'
                 farm_name = split.farm.land_name
                 split_tag = f"CropSplit #{split.id}"
 
                 # 1. Direct Inactivation Request
                 if action == 'set_inactive':
+                    action_state = _get_crop_action_state(split, farmer_prof)
+                    confirm_inactive = request.POST.get('confirm_inactive') == 'true'
+                    if split.stage != 'Inactive' and action_state['has_actions'] and not confirm_inactive:
+                        return JsonResponse({
+                            'success': False,
+                            'requires_confirmation': True,
+                            'crop_name': crop_name,
+                            'action_reasons': action_state['action_reasons'],
+                            'error': f"'{crop_name}' has recorded actions. Once marked Inactive, it cannot be reactivated and only View access will remain."
+                        })
                     notes = str(split.crop_notes or '')
                     notes = re.sub(r'\[PREV_STAGE:[^\]]+\]', '', notes).strip()
                     if split.stage != 'Inactive':
@@ -4241,50 +4931,12 @@ def delete_crop_split(request):
                         'message': f"Crop '{crop_name}' has been marked as Inactive."
                     })
 
-                # 2. Check for child module dependencies before allowing hard delete
-                # A) Tasks
-                task_qs = FarmTask.objects.filter(associated_split=split)
-                task_count = task_qs.count()
-
-                # B) Resource Consumptions
-                stock_logs_count = InventoryStockLog.objects.filter(crop_split=split).count()
-                consumption_acts_count = FarmActivity.objects.filter(
-                    farm=split.farm,
-                    activity_type="Resource Consumption"
-                ).filter(
-                    Q(notes__icontains=split_tag) | Q(asset_name__icontains=split_tag)
-                ).count()
-                consumption_count = stock_logs_count + consumption_acts_count
-
-                # C) Expenses / Ledger Transactions
-                task_ids = list(task_qs.values_list('id', flat=True))
-                expense_q = Q(tags__icontains=split_tag) | Q(description__icontains=split_tag)
-                for tid in task_ids:
-                    expense_q |= Q(tags__icontains=f"Task ID: {tid}")
-                expense_count = LedgerTransaction.objects.filter(farmer=farmer_prof).filter(expense_q).count()
-
-                dependencies = []
-                if task_count > 0:
-                    dependencies.append(f"{task_count} Task{'s' if task_count > 1 else ''}")
-                if consumption_count > 0:
-                    dependencies.append(f"{consumption_count} Consumption log{'s' if consumption_count > 1 else ''}")
-                if expense_count > 0:
-                    dependencies.append(f"{expense_count} Expense transaction{'s' if expense_count > 1 else ''}")
-
-                # If ANY module record has been created, BLOCK hard deletion
-                if dependencies:
-                    dep_str = ", ".join(dependencies)
-                    return JsonResponse({
-                        'success': False,
-                        'has_dependencies': True,
-                        'dependencies': dependencies,
-                        'split_id': split.id,
-                        'crop_name': crop_name,
-                        'error': f"Cannot delete '{crop_name}' because it has linked records ({dep_str}). You can mark it as Inactive instead."
-                    })
-
-                # 3. Clean up basic initial setup logs only if no active child dependencies exist
-                FarmActivity.objects.filter(farm=split.farm, notes__icontains=split_tag).delete()
+                state = _get_crop_action_state(split, farmer_prof)
+                if state['has_actions'] or split.is_completed:
+                    return JsonResponse({'success': False, 'error': 'This crop has recorded activity. Its records must be preserved.'}, status=409)
+                if _is_farm_inactive(split.farm):
+                    return JsonResponse({'success': False, 'error': 'This farm is inactive.'}, status=409)
+                FarmActivity.objects.filter(farm=split.farm, notes__iregex=rf"CropSplit #{split.id}(?![0-9])").delete()
 
                 # Delete the crop split segment
                 split.delete()
@@ -4365,7 +5017,7 @@ def delete_task(request):
     if get_active_manager_staff(request):
         return JsonResponse({"success": False, "error": "Managers do not have permission to delete tasks."})
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
 
     if request.method == "POST":
         task_id = request.POST.get('task_id')
@@ -4378,6 +5030,9 @@ def delete_task(request):
                 ).first()
                 if not task:
                     return JsonResponse({"success": False, "error": "Task not found."})
+                inactive_resp = _reject_if_split_inactive(task.associated_split)
+                if inactive_resp:
+                    return inactive_resp
                 task_title = task.title
                 # Delete any associated labor transaction
                 LedgerTransaction.objects.filter(farmer=farmer_prof, tags=f"Task ID: {task.id}").delete()
@@ -4396,13 +5051,19 @@ def add_farm_activity(request):
     from apps.farmer.models import Farm, FarmActivity, CropSplit, LedgerTransaction, FarmerInventory
     import datetime
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
 
     if request.method == "POST":
         farm_id = request.POST.get('farm_id')
         if farm_id and farmer_prof:
             try:
                 farm = Farm.objects.get(id=farm_id, farmer=farmer_prof)
+                active_mgr = get_active_manager_staff(request)
+                if active_mgr and not Farm.objects.filter(id=farm.id, farmer=farmer_prof).filter(_manager_farm_q(active_mgr)).exists():
+                    return JsonResponse({'success': False, 'error': 'Farm not found or access denied.'}, status=403)
+                farm_inact = _reject_if_farm_inactive(farm)
+                if farm_inact:
+                    return farm_inact
                 act_type = request.POST.get('activity_type') or 'Resource Consumption'
                 asset_name = request.POST.get('asset_name') or 'Inventory Resource'
                 op_name = request.POST.get('operator_name')
@@ -4417,7 +5078,12 @@ def add_farm_activity(request):
                 crop_name = ""
                 if split_id:
                     crop_split = CropSplit.objects.filter(id=split_id, farm=farm).first()
+                    if crop_split and active_mgr and not CropSplit.objects.filter(id=crop_split.id, farm=farm).filter(_manager_split_q(active_mgr)).exists():
+                        return JsonResponse({'success': False, 'error': 'Crop not found or access denied.'}, status=403)
                     if crop_split:
+                        inactive_resp = _reject_if_split_inactive(crop_split)
+                        if inactive_resp:
+                            return inactive_resp
                         is_crop_final = (
                             crop_split.is_completed or 
                             (crop_split.crop_notes and '[ALL_FLUSHES_COMPLETED]' in crop_split.crop_notes) or 
@@ -4506,13 +5172,17 @@ def delete_farm_activity(request):
     if get_active_manager_staff(request):
         return JsonResponse({'success': False, 'error': 'Managers do not have permission to delete activity records.'})
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
 
     if request.method == "POST":
         activity_id = request.POST.get('activity_id')
         if activity_id and farmer_prof:
             try:
                 activity = FarmActivity.objects.get(id=activity_id, farm__farmer=farmer_prof)
+                linked_split = _resolve_split_from_tags(farmer_prof, activity.notes, activity.asset_name)
+                inactive_resp = _reject_if_split_inactive(linked_split)
+                if inactive_resp:
+                    return inactive_resp
                 act_name = activity.asset_name
                 activity.delete()
                 log_action(request, "Activity Log Deleted", f"Activity log '{act_name}' was deleted.", icon_class="ri-delete-bin-line", bg_color="danger")
@@ -4527,7 +5197,8 @@ def add_farm_task(request):
     from apps.farmer.models import CropSplit, Farm, FarmerStaff, FarmTask
     from apps.superadmin.models import TaskCategory, TaskPriority
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     if request.method == "POST":
         farm_id = request.POST.get('farm_id')
@@ -4558,8 +5229,18 @@ def add_farm_task(request):
         split = None
         if split_id:
             if str(split_id).isdigit():
-                split = CropSplit.objects.filter(id=int(split_id)).first()
+                split_qs = CropSplit.objects.filter(id=int(split_id))
+                if farmer_prof:
+                    split_qs = split_qs.filter(farm__farmer=farmer_prof)
+                if active_mgr:
+                    split_qs = split_qs.filter(_manager_split_q(active_mgr)).distinct()
+                split = split_qs.first()
+                if active_mgr and not split:
+                    return JsonResponse({'success': False, 'error': 'You do not have access to this crop.'}, status=403)
             if split:
+                inactive_resp = _reject_if_split_inactive(split)
+                if inactive_resp:
+                    return inactive_resp
                 is_crop_final = (
                     split.is_completed or 
                     (split.crop_notes and '[ALL_FLUSHES_COMPLETED]' in split.crop_notes) or 
@@ -4571,16 +5252,24 @@ def add_farm_task(request):
 
         farm = None
         if farm_id:
+            farm_qs = Farm.objects.filter(farmer=farmer_prof) if farmer_prof else Farm.objects.all()
+            if active_mgr:
+                farm_qs = farm_qs.filter(_manager_farm_q(active_mgr)).distinct()
             if str(farm_id).isdigit():
-                farm = Farm.objects.filter(id=int(farm_id)).first()
-            elif farmer_prof:
-                farm = Farm.objects.filter(land_name__iexact=str(farm_id).strip(), farmer=farmer_prof).first()
+                farm = farm_qs.filter(id=int(farm_id)).first()
             else:
-                farm = Farm.objects.filter(land_name__iexact=str(farm_id).strip()).first()
+                farm = farm_qs.filter(land_name__iexact=str(farm_id).strip()).first()
+            if active_mgr and not farm:
+                return JsonResponse({'success': False, 'error': 'You do not have access to this farm.'}, status=403)
 
         # Fallback: Link farm from split if farm was not directly specified
         if not farm and split and split.farm:
             farm = split.farm
+
+        if farm:
+            inactive_farm_resp = _reject_if_farm_inactive(farm)
+            if inactive_farm_resp:
+                return inactive_farm_resp
 
         # Fallback: Link farmer_prof from farm or split if not resolved from request.user
         if not farmer_prof:
@@ -4624,15 +5313,18 @@ def add_farm_task(request):
                         worker_ids.append(wid)
 
                 valid_worker_ids = [int(w) for w in worker_ids if str(w).isdigit()]
-                first_worker = None
-                if valid_worker_ids:
-                    first_worker = FarmerStaff.objects.filter(id=valid_worker_ids[0], farmer=farmer_prof).first()
+                allowed_workers_qs = FarmerStaff.objects.filter(farmer=farmer_prof, status="0")
+                if active_mgr:
+                    allowed_workers_qs = allowed_workers_qs.filter(_manager_staff_q(active_mgr)).distinct()
+
+                workers_to_assign = list(allowed_workers_qs.filter(id__in=valid_worker_ids)) if valid_worker_ids else []
+                if active_mgr and not workers_to_assign and not split and (not farm or farm.created_by_staff_id != active_mgr.id):
+                    workers_to_assign = [active_mgr]
+                first_worker = workers_to_assign[0] if workers_to_assign else None
 
                 schedule_type = request.POST.get('schedule_type', 'single')
                 recurring_dates_csv = request.POST.get('recurring_dates_csv', '').strip()
                 recurring_dates = [x.strip() for x in recurring_dates_csv.split(',') if x.strip()] if recurring_dates_csv else []
-
-                workers_to_assign = FarmerStaff.objects.filter(id__in=valid_worker_ids, farmer=farmer_prof) if valid_worker_ids else None
 
                 if schedule_type == 'recurring' and recurring_dates:
                     daily_hours = None
@@ -4724,7 +5416,8 @@ def edit_farm_task(request):
     from apps.farmer.models import CropSplit, FarmerStaff, FarmTask, Farm
     from apps.superadmin.models import TaskCategory, TaskPriority
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     if request.method == "POST":
         task_id = request.POST.get('task_id')
@@ -4758,14 +5451,20 @@ def edit_farm_task(request):
             try:
                 from datetime import date
                 from django.db.models import Q
-                task = FarmTask.objects.filter(
+                task_qs = FarmTask.objects.filter(
                     Q(farmer=farmer_prof) | Q(farm__farmer=farmer_prof) | Q(associated_split__farm__farmer=farmer_prof),
                     id=task_id
-                ).first()
+                )
+                if active_mgr:
+                    task_qs = task_qs.filter(_manager_task_q(active_mgr)).distinct()
+                task = task_qs.first()
                 if not task:
-                    return JsonResponse({'success': False, 'error': 'Task not found.'})
+                    return JsonResponse({'success': False, 'error': 'Task not found or access denied.'}, status=403 if active_mgr else 404)
                 if task.status == 'Completed':
                     return JsonResponse({'success': False, 'error': 'Completed tasks cannot be edited.'})
+                inactive_resp = _reject_if_split_inactive(task.associated_split)
+                if inactive_resp:
+                    return inactive_resp
                 if not task.farmer and farmer_prof:
                     task.farmer = farmer_prof
                 task.title = title
@@ -4774,10 +5473,19 @@ def edit_farm_task(request):
                 # Fetch new farm
                 farm = None
                 if farm_id:
+                    farm_qs = Farm.objects.filter(farmer=farmer_prof)
+                    if active_mgr:
+                        farm_qs = farm_qs.filter(_manager_farm_q(active_mgr)).distinct()
                     if str(farm_id).isdigit():
-                        farm = Farm.objects.filter(id=int(farm_id), farmer=farmer_prof).first()
+                        farm = farm_qs.filter(id=int(farm_id)).first()
                     else:
-                        farm = Farm.objects.filter(land_name__iexact=str(farm_id).strip(), farmer=farmer_prof).first()
+                        farm = farm_qs.filter(land_name__iexact=str(farm_id).strip()).first()
+                    if active_mgr and not farm:
+                        return JsonResponse({'success': False, 'error': 'You do not have access to this farm.'}, status=403)
+                    if farm:
+                        inactive_farm_resp = _reject_if_farm_inactive(farm)
+                        if inactive_farm_resp:
+                            return inactive_farm_resp
                 task.farm = farm
                 
                 # Fetch new category and priority
@@ -4805,7 +5513,15 @@ def edit_farm_task(request):
                 task.work_timeline = work_timeline
                 split = None
                 if split_id and str(split_id).isdigit():
-                    split = CropSplit.objects.filter(id=int(split_id)).first()
+                    split_qs = CropSplit.objects.filter(id=int(split_id), farm__farmer=farmer_prof)
+                    if active_mgr:
+                        split_qs = split_qs.filter(_manager_split_q(active_mgr)).distinct()
+                    split = split_qs.first()
+                    if active_mgr and not split:
+                        return JsonResponse({'success': False, 'error': 'You do not have access to this crop.'}, status=403)
+                inactive_target_resp = _reject_if_split_inactive(split)
+                if inactive_target_resp:
+                    return inactive_target_resp
                 task.associated_split = split
                 if status:
                     task.status = status
@@ -4833,15 +5549,19 @@ def edit_farm_task(request):
                         worker_ids.append(wid)
 
                 valid_worker_ids = [int(w) for w in worker_ids if str(w).isdigit()]
-                first_worker = None
-                if valid_worker_ids:
-                    first_worker = FarmerStaff.objects.filter(id=valid_worker_ids[0], farmer=farmer_prof).first()
+                allowed_workers_qs = FarmerStaff.objects.filter(farmer=farmer_prof, status="0")
+                if active_mgr:
+                    allowed_workers_qs = allowed_workers_qs.filter(_manager_staff_q(active_mgr)).distinct()
+
+                workers_to_assign = list(allowed_workers_qs.filter(id__in=valid_worker_ids)) if valid_worker_ids else []
+                if active_mgr and not workers_to_assign and not split and (not farm or farm.created_by_staff_id != active_mgr.id):
+                    workers_to_assign = [active_mgr]
+                first_worker = workers_to_assign[0] if workers_to_assign else None
 
                 task.assigned_worker = first_worker
                 task.save()
                 
-                if valid_worker_ids:
-                    workers_to_assign = FarmerStaff.objects.filter(id__in=valid_worker_ids, farmer=farmer_prof)
+                if workers_to_assign:
                     task.assigned_workers.set(workers_to_assign)
                 else:
                     task.assigned_workers.clear()
@@ -4865,7 +5585,8 @@ def update_farm_task_status(request):
     from django.http import JsonResponse
     from apps.farmer.models import FarmTask
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     if request.method == "POST":
         task_id = request.POST.get('task_id')
@@ -4873,14 +5594,20 @@ def update_farm_task_status(request):
         if task_id and farmer_prof:
             try:
                 from django.db.models import Q
-                task = FarmTask.objects.filter(
+                task_qs = FarmTask.objects.filter(
                     Q(farmer=farmer_prof) | Q(farm__farmer=farmer_prof) | Q(associated_split__farm__farmer=farmer_prof),
                     id=task_id
-                ).first()
+                )
+                if active_mgr:
+                    task_qs = task_qs.filter(_manager_task_q(active_mgr)).distinct()
+                task = task_qs.first()
                 if not task:
-                    return JsonResponse({'success': False, 'error': 'Task not found.'})
+                    return JsonResponse({'success': False, 'error': 'Task not found or access denied.'}, status=403 if active_mgr else 404)
                 if task.status == 'Completed':
                     return JsonResponse({'success': False, 'error': 'Completed tasks cannot be modified.'})
+                inactive_resp = _reject_if_split_inactive(task.associated_split)
+                if inactive_resp:
+                    return inactive_resp
                 if not task.farmer and farmer_prof:
                     task.farmer = farmer_prof
                 task.status = status
@@ -5011,14 +5738,17 @@ def farmer_profile(request):
     documents = Document.objects.filter(farmer=profile).order_by('-created_at', '-id') if profile else Document.objects.none()
 
     # States, Districts and Taluks for location selects
-    states = State.objects.all().order_by('name')
+    states = State.objects.filter(country__name__iexact='India').order_by('name')
+    if not states.exists():
+        states = State.objects.all().order_by('name')
     districts = City.objects.filter(state=profile.state).order_by('name') if profile and profile.state else (City.objects.filter(state=states.first()).order_by('name') if states.exists() else City.objects.none())
     talukas = Taluk.objects.filter(city=profile.district).order_by('name') if profile and profile.district else (Taluk.objects.filter(city=districts.first()).order_by('name') if districts.exists() else Taluk.objects.none())
 
     # Calculate live farm & crop data
     farms = Farm.objects.filter(farmer=profile) if profile else Farm.objects.none()
+    active_farms = farms.exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]') if profile else Farm.objects.none()
     total_acreage = 0.0
-    for f in farms:
+    for f in active_farms:
         match = re.search(r'[\d\.]+', str(f.total_area))
         if match:
             total_acreage += float(match.group())
@@ -5045,9 +5775,9 @@ def farmer_profile(request):
 
     # Operational limits & usage metrics for subscription progress card (Package user limit applies to Managers)
     from apps.farmer.models import FarmerStaff
-    manager_count = FarmerStaff.objects.filter(farmer=profile, is_role_manager=True).count() if profile else 0
+    manager_count = FarmerStaff.objects.filter(farmer=profile, is_role_manager=True, status="0").count() if profile else 0
     staff_count = manager_count
-    farms_count = farms.count()
+    farms_count = active_farms.count()
     try:
         from apps.farmer.models import FarmCrop
         crop_count = FarmCrop.objects.filter(farm__farmer=profile).count() if profile else 0
@@ -5332,7 +6062,7 @@ def register(request):
         return redirect(next_url)
 
     inventories = FarmerInventory.objects.filter(farmer=profile, quantity__gt=0).order_by('item_name')
-    farms = Farm.objects.filter(farmer=profile).order_by('land_name')
+    farms = Farm.objects.filter(farmer=profile).exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]').order_by('land_name')
     activities = FarmActivity.objects.filter(farm__farmer=profile, activity_type="Resource Consumption").order_by('-created_at')
 
     return render(request, "farmer/consumption/register.html", {
@@ -5341,13 +6071,110 @@ def register(request):
         "activities": activities
     })
 
+def _build_expense_invoice_ref(vendor_name, description, transaction_id=None, max_len=100):
+    prefix = f"Vendor: {vendor_name or 'General'} - {description or ''}".strip()
+    if transaction_id is None:
+        return prefix if len(prefix) <= max_len else f"{prefix[:max_len - 3].rstrip()}..."
+    marker = f"[Expense #{transaction_id}]"
+    suffix = f" {marker}"
+    avail = max_len - len(suffix)
+    if avail <= 0:
+        return marker[:max_len]
+    if len(prefix) > avail:
+        head = f"{prefix[:avail - 3].rstrip()}..." if avail > 3 else prefix[:avail]
+    else:
+        head = prefix
+    return f"{head}{suffix}"
+
+
+def _sync_expense_outstanding(transaction):
+    """Keep exactly one vendor liability for an expense transaction."""
+    from decimal import Decimal
+    from apps.farmer.models import FarmerOutstanding, LedgerTransaction
+
+    if not transaction or transaction.amount >= 0:
+        return None
+
+    actual_amount = abs(Decimal(str(transaction.amount or 0)))
+    balance_amount = max(Decimal('0'), Decimal(str(transaction.balance_due or 0)))
+    paid_amount = max(Decimal('0'), actual_amount - balance_amount)
+    vendor_name = transaction.vendor.vendor_name if transaction.vendor else 'General'
+    legacy_invoice = f"Vendor: {vendor_name} - {transaction.description}"
+    legacy_candidates = list({legacy_invoice, legacy_invoice[:100]})
+    marker = f"[Expense #{transaction.id}]"
+    invoice_ref = _build_expense_invoice_ref(vendor_name, transaction.description, transaction.id)
+
+    linked = FarmerOutstanding.objects.filter(
+        farmer=transaction.farmer,
+        invoice_no__icontains=marker,
+    ).order_by('-id')
+    outstanding = linked.first()
+    if linked.count() > 1:
+        linked.exclude(id=outstanding.id).delete()
+
+    if not outstanding:
+        legacy = FarmerOutstanding.objects.filter(
+            farmer=transaction.farmer,
+            vendor=transaction.vendor,
+            farm=transaction.farm,
+            due_date=transaction.close_date,
+            invoice_no__in=legacy_candidates,
+        ).order_by('-id')
+        outstanding = legacy.first()
+        same_expense_count = LedgerTransaction.objects.filter(
+            farmer=transaction.farmer,
+            vendor=transaction.vendor,
+            farm=transaction.farm,
+            close_date=transaction.close_date,
+            description=transaction.description,
+            amount=transaction.amount,
+        ).count()
+        if outstanding and same_expense_count == 1:
+            legacy.exclude(id=outstanding.id).delete()
+
+    if balance_amount <= Decimal('0.01'):
+        if outstanding:
+            outstanding.invoice_no = invoice_ref
+            outstanding.amount_total = actual_amount
+            outstanding.amount_paid = actual_amount
+            outstanding.status = 'Paid'
+            outstanding.save(update_fields=['invoice_no', 'amount_total', 'amount_paid', 'status'])
+        return outstanding
+
+    if not outstanding:
+        outstanding = FarmerOutstanding(farmer=transaction.farmer)
+    outstanding.farm = transaction.farm
+    outstanding.vendor = transaction.vendor
+    outstanding.invoice_no = invoice_ref
+    outstanding.due_date = transaction.close_date
+    outstanding.amount_total = actual_amount
+    outstanding.amount_paid = paid_amount
+    outstanding.status = 'Partial' if paid_amount > 0 else 'Unpaid'
+    outstanding.save()
+    return outstanding
+
+
+def _reconcile_farmer_expense_outstandings(profile):
+    from apps.farmer.models import LedgerTransaction
+    if not profile:
+        return
+    expense_transactions = LedgerTransaction.objects.filter(
+        farmer=profile, amount__lt=0, balance_due__gt=0
+    ).select_related('vendor', 'farm')
+    for expense_transaction in expense_transactions:
+        _sync_expense_outstanding(expense_transaction)
+
+
 def outstanding(request):
     import datetime
 
     from django.db.models import Sum
 
     from apps.farmer.models import FarmerOutstanding
-    profile = get_farmer_profile(request.user)
+    profile = get_farmer_profile(request)
+    # Reconcile historic duplicate liabilities created by repeated expense edits.
+    _reconcile_farmer_expense_outstandings(profile)
+
     outstandings = FarmerOutstanding.objects.filter(farmer=profile).order_by('-created_at', '-id')
     today = datetime.date.today()
 
@@ -5361,7 +6188,11 @@ def outstanding(request):
     customer_outstandings = outstandings.exclude(invoice_no__startswith='Vendor:').exclude(status='Paid')
 
     # Calculate for vendor (Liabilities)
-    total_outstanding = vendor_outstandings.aggregate(Sum('amount_total'))['amount_total__sum'] or 0
+    total_outstanding = 0
+    for inv in vendor_outstandings:
+        inv.is_expense_linked = bool(re.search(r'\[Expense #\d+\]', inv.invoice_no or ''))
+        inv.balance_due = max(0, float(inv.amount_total) - float(inv.amount_paid))
+        total_outstanding += inv.balance_due
     overdue_count = vendor_outstandings.filter(status='Overdue').count()
     vendor_count = vendor_outstandings.count()
 
@@ -6396,7 +7227,9 @@ def edit_sale_page(request, sale_id):
     matching_crop = next((
         crop for crop in farmer_crops
         if sale_category == crop['crop__name']
-        or sale_base_category == crop['base_crop_name']
+    ), None) or next((
+        crop for crop in farmer_crops
+        if sale_base_category == crop['base_crop_name']
     ), None)
     is_other_category = bool(sale_category and matching_crop is None)
 
@@ -6553,7 +7386,8 @@ def expenses_view(request):
     from apps.superadmin.models import ExpenseType, ExpenseUnit, DocumentType
     import datetime
 
-    profile = get_farmer_profile(request.user)
+    profile = get_farmer_profile(request)
+    _reconcile_farmer_expense_outstandings(profile)
     try:
         from apps.farmer.recurring_utils import process_recurring_expenses
         process_recurring_expenses(profile, request=request)
@@ -6653,19 +7487,33 @@ def expenses_view(request):
         'expense_units':       expense_units,
         'document_types':      document_types,
         'inventory_items':     inventory_items,
-        'is_direct_farmer':    (request.session.get('active_role') == 'farmer') or (not request.session.get('active_role') and get_farmer_profile(request) is not None and get_active_manager_staff(request) is None),
     }
     return render(request, "farmer/expenses.html", context)
+
+
+def expense_edit_history(request, expense_id):
+    from apps.farmer.expense_audit import is_expense
+    from apps.farmer.models import LedgerTransaction
+    from apps.farmer.workspaces import resolve_workspace
+
+    if request.method != 'GET':
+        return JsonResponse({'error': 'Method not allowed.'}, status=405)
+    profile, _ = resolve_workspace(request)
+    expense = LedgerTransaction.objects.filter(pk=expense_id, farmer=profile).first() if profile else None
+    if not expense or not is_expense(expense):
+        return JsonResponse({'error': 'Expense not found.'}, status=404)
+    return JsonResponse({'logs': list(expense.expense_edit_logs.values('editor_name', 'edited_at', 'changes'))})
 
 
 def quick_add_customer_api(request):
     from django.http import JsonResponse
     from apps.farmer.models import FarmerCustomer
     from apps.superadmin.models import CustomerType
+    from apps.superadmin.master_utils import normalize_master_name, duplicate_master_response
     if request.method == 'POST':
-        profile = get_farmer_profile(request.user)
-        name = request.POST.get('name', '').strip()
-        company_name = request.POST.get('company_name', '').strip()
+        profile = get_farmer_profile(request) or get_farmer_profile(request.user)
+        name = normalize_master_name(request.POST.get('name', ''))
+        company_name = normalize_master_name(request.POST.get('company_name', ''))
         contact_number = request.POST.get('contact_number', '').strip() or request.POST.get('phone', '').strip()
         customer_type_id = request.POST.get('customer_type_id') or None
         
@@ -6674,17 +7522,19 @@ def quick_add_customer_api(request):
         if contact_number and not re.fullmatch(r'[0-9]{10,13}', contact_number):
             return JsonResponse({'success': False, 'error': 'Mobile number must contain 10 to 13 digits.'})
             
+        existing = FarmerCustomer.objects.filter(farmer=profile, name__iexact=name).first()
+        if existing:
+            return duplicate_master_response('Customer', existing, name_field='name')
+
         ct_obj = CustomerType.objects.filter(id=customer_type_id).first() if customer_type_id else None
         
-        cust, created = FarmerCustomer.objects.get_or_create(
+        cust = FarmerCustomer.objects.create(
             farmer=profile,
             name=name,
-            defaults={
-                'company_name': company_name,
-                'contact_number': contact_number,
-                'customer_type': ct_obj,
-                'status': 'Active'
-            }
+            company_name=company_name,
+            contact_number=contact_number,
+            customer_type=ct_obj,
+            status='Active'
         )
         return JsonResponse({
             'success': True,
@@ -6700,8 +7550,9 @@ def quick_add_customer_api(request):
 def quick_add_customer_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import CustomerType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         description = request.POST.get('description', '').strip()
         if not name:
             return JsonResponse({'success': False, 'error': 'Customer type name is required'})
@@ -6710,6 +7561,8 @@ def quick_add_customer_type(request):
             name=name,
             defaults={'description': description, 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Customer Type', ct)
         return JsonResponse({
             'success': True,
             'id': ct.id,
@@ -6721,8 +7574,9 @@ def quick_add_customer_type(request):
 def quick_add_expense_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import ExpenseType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         is_vendor = request.POST.get('is_vendor_based', 'false') == 'true'
         if not name:
             return JsonResponse({'success': False, 'error': 'Expense type name is required'})
@@ -6731,6 +7585,8 @@ def quick_add_expense_type(request):
             name=name,
             defaults={'is_vendor_based': is_vendor, 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Expense Type', et)
         return JsonResponse({
             'success': True,
             'id': et.id,
@@ -6741,30 +7597,101 @@ def quick_add_expense_type(request):
 
 
 def quick_add_vendor(request):
+    import os
+    import re
     from django.http import JsonResponse
     from apps.farmer.models import FarmerVendor
+    from apps.superadmin.master_utils import normalize_master_name
+
+    def canonical_mobile(value):
+        digits = re.sub(r'\D', '', value or '')
+        if len(digits) == 12 and digits.startswith('91'):
+            digits = digits[-10:]
+        elif len(digits) == 11 and digits.startswith('0'):
+            digits = digits[-10:]
+        return digits
+
     if request.method == 'POST':
-        profile = get_farmer_profile(request.user)
-        vendor_name = request.POST.get('vendor_name', '').strip()
-        business_name = request.POST.get('business_name', '').strip()
+        profile = get_farmer_profile(request) or get_farmer_profile(request.user)
+        vendor_name = normalize_master_name(request.POST.get('vendor_name', ''))
+        business_name = normalize_master_name(request.POST.get('business_name', ''))
         mobile_number = request.POST.get('mobile_number', '').strip()
+        mobile_key = canonical_mobile(mobile_number)
 
         if not vendor_name:
             return JsonResponse({'success': False, 'error': 'Vendor name is required'})
+        if len(mobile_key) != 10:
+            return JsonResponse({'success': False, 'error': 'Please enter a valid 10-digit mobile number.'})
+        pincode = (request.POST.get('pincode') or '').strip()
+        if pincode and (not pincode.isdigit() or len(pincode) != 6):
+            return JsonResponse({'success': False, 'error': 'Please enter a valid 6-digit pincode.'})
 
-        vendor, created = FarmerVendor.objects.get_or_create(
+        existing = next((
+            vendor for vendor in FarmerVendor.objects.filter(
+                farmer=profile, vendor_name__iexact=vendor_name
+            )
+            if canonical_mobile(vendor.mobile_number) == mobile_key
+        ), None)
+        if existing:
+            return JsonResponse({
+                'success': False,
+                'duplicate': True,
+                'error': 'A vendor with this name and mobile number already exists.',
+                'existing': {
+                    'id': existing.id,
+                    'name': existing.vendor_name,
+                    'mobile_number': existing.mobile_number or '',
+                },
+            })
+
+        document_file = request.FILES.get('document_file')
+        document = None
+        if document_file:
+            from auth.helpers import validate_uploaded_file
+            from apps.superadmin.models import Document
+
+            valid_doc, doc_err = validate_uploaded_file(document_file)
+            if not valid_doc:
+                return JsonResponse({'success': False, 'error': doc_err})
+            document_type = (request.POST.get('document_type') or 'Vendor Document').strip()
+            document = Document.objects.create(
+                title=f"Vendor Document - {vendor_name[:50]}",
+                category=document_type,
+                description=f"Uploaded {document_type} for vendor '{vendor_name}'.",
+                file=document_file,
+                file_size_bytes=document_file.size,
+                file_type=os.path.splitext(document_file.name)[1].lower(),
+                uploaded_by=request.user,
+                farmer=profile,
+            )
+
+        vendor = FarmerVendor.objects.create(
             farmer=profile,
             vendor_name=vendor_name,
-            defaults={
-                'business_name': business_name or vendor_name,
-                'mobile_number': mobile_number
-            }
+            business_name=business_name or vendor_name,
+            mobile_number=mobile_number,
+            shop_name=normalize_master_name(request.POST.get('shop_name', '')) or None,
+            state=normalize_master_name(request.POST.get('state', '')) or None,
+            district=normalize_master_name(request.POST.get('district', '')) or None,
+            taluk=normalize_master_name(request.POST.get('taluk', '')) or None,
+            pincode=pincode or None,
+            address=(request.POST.get('address') or '').strip() or None,
+            gst_number=(request.POST.get('gst_number') or '').strip().upper() or None,
+            document=document,
         )
         return JsonResponse({
             'success': True,
             'id': vendor.id,
             'vendor_name': vendor.vendor_name,
-            'business_name': vendor.business_name
+            'business_name': vendor.business_name,
+            'shop_name': vendor.shop_name or '',
+            'mobile_number': vendor.mobile_number or '',
+            'state': vendor.state or '',
+            'district': vendor.district or '',
+            'taluk': vendor.taluk or '',
+            'pincode': vendor.pincode or '',
+            'address': vendor.address or '',
+            'gst_number': vendor.gst_number or '',
         })
     return JsonResponse({'success': False, 'error': 'Invalid request'})
 
@@ -6772,8 +7699,9 @@ def quick_add_vendor(request):
 def quick_add_expense_unit(request):
     from django.http import JsonResponse
     from apps.superadmin.models import ExpenseUnit
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         slug = request.POST.get('slug', '').strip() or name.lower().replace(' ', '_')
         if not name:
             return JsonResponse({'success': False, 'error': 'Unit name is required'})
@@ -6782,7 +7710,9 @@ def quick_add_expense_unit(request):
             name=name,
             defaults={'slug': slug, 'is_active': True}
         )
-        if not created and request.POST.get('slug'):
+        if not created:
+            return duplicate_master_response('Unit', unit)
+        if request.POST.get('slug'):
             unit.slug = request.POST.get('slug').strip()
             unit.save(update_fields=['slug'])
         return JsonResponse({
@@ -6797,8 +7727,9 @@ def quick_add_expense_unit(request):
 def quick_add_task_category(request):
     from django.http import JsonResponse
     from apps.superadmin.models import TaskCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         description = request.POST.get('description', '').strip()
         is_farm_required = request.POST.get('is_farm_required') == 'on'
         is_crop_required = request.POST.get('is_crop_required') == 'on'
@@ -6813,6 +7744,8 @@ def quick_add_task_category(request):
                 'is_crop_required': is_crop_required
             }
         )
+        if not created:
+            return duplicate_master_response('Task Category', category)
         return JsonResponse({
             'success': True,
             'id': category.id,
@@ -6825,8 +7758,9 @@ def quick_add_task_category(request):
 def quick_add_task_priority(request):
     from django.http import JsonResponse
     from apps.superadmin.models import TaskPriority
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         description = request.POST.get('description', '').strip()
         if not name:
             return JsonResponse({'success': False, 'error': 'Priority name is required'})
@@ -6835,6 +7769,8 @@ def quick_add_task_priority(request):
             name=name,
             defaults={'description': description}
         )
+        if not created:
+            return duplicate_master_response('Task Priority', priority)
         return JsonResponse({
             'success': True,
             'id': priority.id,
@@ -6846,8 +7782,9 @@ def quick_add_task_priority(request):
 def quick_add_inventory_category(request):
     from django.http import JsonResponse
     from apps.superadmin.models import InventoryCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         layout_type = request.POST.get('layout_type', 'Warehouse').strip()
         if not name:
             return JsonResponse({'success': False, 'error': 'Category name is required'})
@@ -6856,6 +7793,8 @@ def quick_add_inventory_category(request):
             name=name,
             defaults={'layout_type': layout_type, 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Inventory Category', category)
         return JsonResponse({
             'success': True,
             'id': category.id,
@@ -6868,8 +7807,9 @@ def quick_add_inventory_category(request):
 def quick_add_storage_location(request):
     from django.http import JsonResponse
     from apps.superadmin.models import StorageLocation
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Location name is required'})
         
@@ -6877,6 +7817,8 @@ def quick_add_storage_location(request):
             name=name,
             defaults={'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Storage Location', location)
         return JsonResponse({
             'success': True,
             'id': location.id,
@@ -6888,8 +7830,9 @@ def quick_add_storage_location(request):
 def quick_add_inventory_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import ProductType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Inventory Type name is required'})
         
@@ -6897,6 +7840,8 @@ def quick_add_inventory_type(request):
             name=name,
             defaults={'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Inventory Type', inv_type)
         return JsonResponse({
             'success': True,
             'id': inv_type.id,
@@ -7046,13 +7991,18 @@ def get_taluks(request):
 def quick_add_crop(request):
     from django.http import JsonResponse
     from apps.superadmin.models import Crop, CropType
+    from apps.superadmin.master_utils import normalize_master_name, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('crop_name', '').strip()
+        name = normalize_master_name(request.POST.get('crop_name', ''))
         crop_type_id = request.POST.get('crop_type_id', '').strip()
-        crop_type_name = request.POST.get('crop_type_name', '').strip()
+        crop_type_name = normalize_master_name(request.POST.get('crop_type_name', ''))
 
         if not name:
             return JsonResponse({'success': False, 'error': 'Crop name cannot be empty.'})
+
+        crop_existing = Crop.objects.filter(name__iexact=name).first()
+        if crop_existing and crop_existing.is_active:
+            return duplicate_master_response('Crop', crop_existing)
 
         crop_type = None
         if crop_type_id:
@@ -7073,10 +8023,10 @@ def quick_add_crop(request):
         if not crop_type:
             crop_type = CropType.objects.create(name=name, description=f"Auto-created crop type for {name}", is_active=True)
 
-        crop = Crop.objects.filter(name__iexact=name).first()
-        if not crop:
+        if not crop_existing:
             crop = Crop.objects.create(name=name, crop_type=crop_type, description=f"Crop: {name}", is_active=True)
         else:
+            crop = crop_existing
             update_fields = []
             if not crop.is_active:
                 crop.is_active = True
@@ -7100,12 +8050,16 @@ def quick_add_crop(request):
 def quick_add_crop_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import CropType
+    from apps.superadmin.master_utils import normalize_master_name, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip() or request.POST.get('crop_type_name', '').strip()
+        name = normalize_master_name(request.POST.get('name', '') or request.POST.get('crop_type_name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Crop type name cannot be empty.'})
 
         crop_type = CropType.objects.filter(name__iexact=name).first()
+        if crop_type and crop_type.is_active:
+            return duplicate_master_response('Crop Type', crop_type)
+
         created = False
         if not crop_type:
             crop_type = CropType.objects.create(name=name, description=f"Crop Type: {name}", is_active=True)
@@ -7113,6 +8067,7 @@ def quick_add_crop_type(request):
         elif not crop_type.is_active:
             crop_type.is_active = True
             crop_type.save(update_fields=['is_active'])
+            created = True
 
         return JsonResponse({
             'success': True,
@@ -7126,8 +8081,9 @@ def quick_add_crop_type(request):
 def quick_add_soil_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import SoilType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('soil_name', '').strip()
+        name = normalize_master_name(request.POST.get('soil_name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Soil type cannot be empty.'})
         
@@ -7135,6 +8091,8 @@ def quick_add_soil_type(request):
             name=name,
             defaults={'description': f"Auto-created soil type: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Soil Type', soil)
         return JsonResponse({
             'success': True,
             'id': soil.id,
@@ -7146,8 +8104,9 @@ def quick_add_soil_type(request):
 def quick_add_irrigation_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import IrrigationType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('irrigation_name', '').strip()
+        name = normalize_master_name(request.POST.get('irrigation_name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Irrigation type cannot be empty.'})
         
@@ -7155,6 +8114,8 @@ def quick_add_irrigation_type(request):
             name=name,
             defaults={'description': f"Auto-created irrigation type: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Irrigation Type', irrigation)
         return JsonResponse({
             'success': True,
             'id': irrigation.id,
@@ -7166,8 +8127,9 @@ def quick_add_irrigation_type(request):
 def quick_add_water_source(request):
     from django.http import JsonResponse
     from apps.superadmin.models import WaterSourceType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Water source cannot be empty.'})
         
@@ -7175,6 +8137,8 @@ def quick_add_water_source(request):
             name=name,
             defaults={'description': f"Auto-created water source: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Water Source', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7182,8 +8146,9 @@ def quick_add_water_source(request):
 def quick_add_electricity_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import ElectricityType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Electricity type cannot be empty.'})
         
@@ -7191,6 +8156,8 @@ def quick_add_electricity_type(request):
             name=name,
             defaults={'description': f"Auto-created electricity type: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Electricity Type', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7198,8 +8165,9 @@ def quick_add_electricity_type(request):
 def quick_add_farming_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import FarmingType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Farming type cannot be empty.'})
         
@@ -7207,6 +8175,8 @@ def quick_add_farming_type(request):
             name=name,
             defaults={'description': f"Auto-created farming type: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Farming Type', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7214,8 +8184,9 @@ def quick_add_farming_type(request):
 def quick_add_fencing_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import FencingType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Fencing type cannot be empty.'})
         
@@ -7223,6 +8194,8 @@ def quick_add_fencing_type(request):
             name=name,
             defaults={'description': f"Auto-created fencing type: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Fencing Type', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7230,8 +8203,9 @@ def quick_add_fencing_type(request):
 def quick_add_crop_category(request):
     from django.http import JsonResponse
     from apps.superadmin.models import CropCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Crop category cannot be empty.'})
         
@@ -7239,6 +8213,8 @@ def quick_add_crop_category(request):
             name=name,
             defaults={'description': f"Auto-created crop category: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Crop Category', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7246,8 +8222,9 @@ def quick_add_crop_category(request):
 def quick_add_crop_pattern(request):
     from django.http import JsonResponse
     from apps.superadmin.models import CropPattern
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Crop pattern cannot be empty.'})
         
@@ -7255,6 +8232,8 @@ def quick_add_crop_pattern(request):
             name=name,
             defaults={'description': f"Auto-created crop pattern: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Crop Pattern', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7262,8 +8241,9 @@ def quick_add_crop_pattern(request):
 def quick_add_crop_variety(request):
     from django.http import JsonResponse
     from apps.superadmin.models import CropVariety
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Crop variety cannot be empty.'})
         
@@ -7271,6 +8251,8 @@ def quick_add_crop_variety(request):
             name=name,
             defaults={'description': f"Auto-created crop variety: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Crop Variety', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7278,8 +8260,9 @@ def quick_add_crop_variety(request):
 def quick_add_crop_quality(request):
     from django.http import JsonResponse
     from apps.superadmin.models import CropQuality
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Quality name cannot be empty.'})
         
@@ -7287,6 +8270,8 @@ def quick_add_crop_quality(request):
             name=name,
             defaults={'description': f"Auto-created crop quality: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Crop Quality', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7294,8 +8279,9 @@ def quick_add_crop_quality(request):
 def quick_add_maintenance_schedule(request):
     from django.http import JsonResponse
     from apps.superadmin.models import MaintenanceSchedule
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Maintenance schedule cannot be empty.'})
         
@@ -7303,6 +8289,8 @@ def quick_add_maintenance_schedule(request):
             name=name,
             defaults={'description': f"Auto-created maintenance schedule: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Maintenance Schedule', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7310,8 +8298,9 @@ def quick_add_maintenance_schedule(request):
 def quick_add_document_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import DocumentCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Document type cannot be empty.'})
         
@@ -7319,6 +8308,8 @@ def quick_add_document_type(request):
             name=name,
             defaults={'document_type': 'My Land', 'description': f"Auto-created document type: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Document Category', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
@@ -7326,8 +8317,9 @@ def quick_add_document_type(request):
 def quick_add_health_indicator(request):
     from django.http import JsonResponse
     from apps.superadmin.models import HealthIndicator
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         if not name:
             return JsonResponse({'success': False, 'error': 'Health indicator cannot be empty.'})
         
@@ -7335,11 +8327,14 @@ def quick_add_health_indicator(request):
             name=name,
             defaults={'description': f"Auto-created health indicator: {name}", 'is_active': True}
         )
+        if not created:
+            return duplicate_master_response('Health Indicator', obj)
         return JsonResponse({'success': True, 'id': obj.id, 'name': obj.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
 MASTER_TYPE_MODEL_MAP = {
     'crop': ('apps.superadmin.models', 'Crop', 'name'),
+    'crop_type': ('apps.superadmin.models', 'CropType', 'name'),
     'soil_type': ('apps.superadmin.models', 'SoilType', 'name'),
     'irrigation_type': ('apps.superadmin.models', 'IrrigationType', 'name'),
     'water_source': ('apps.superadmin.models', 'WaterSourceType', 'name'),
@@ -7352,24 +8347,36 @@ MASTER_TYPE_MODEL_MAP = {
     'crop_quality': ('apps.superadmin.models', 'CropQuality', 'name'),
     'maintenance_schedule': ('apps.superadmin.models', 'MaintenanceSchedule', 'name'),
     'document_type': ('apps.superadmin.models', 'DocumentCategory', 'name'),
+    'doc_type': ('apps.superadmin.models', 'DocumentType', 'name'),
+    'staff_document_type': ('apps.superadmin.models', 'DocumentType', 'name'),
     'health_indicator': ('apps.superadmin.models', 'HealthIndicator', 'name'),
     'customer_type': ('apps.superadmin.models', 'CustomerType', 'name'),
+    'cust_type': ('apps.superadmin.models', 'CustomerType', 'name'),
     'expense_type': ('apps.superadmin.models', 'ExpenseType', 'name'),
     'unit': ('apps.superadmin.models', 'ExpenseUnit', 'name'),
+    'expense_unit': ('apps.superadmin.models', 'ExpenseUnit', 'name'),
+    'wage_unit': ('apps.superadmin.models', 'ExpenseUnit', 'name'),
     'task_category': ('apps.superadmin.models', 'TaskCategory', 'name'),
     'task_priority': ('apps.superadmin.models', 'TaskPriority', 'name'),
     'inventory_category': ('apps.superadmin.models', 'InventoryCategory', 'name'),
+    'category': ('apps.superadmin.models', 'InventoryCategory', 'name'),
     'storage_location': ('apps.superadmin.models', 'StorageLocation', 'name'),
+    'location': ('apps.superadmin.models', 'StorageLocation', 'name'),
     'inventory_type': ('apps.superadmin.models', 'ProductType', 'name'),
     'designation': ('apps.superadmin.models', 'Designation', 'name'),
     'vendor': ('apps.farmer.models', 'FarmerVendor', 'vendor_name'),
     'customer': ('apps.farmer.models', 'FarmerCustomer', 'name'),
+    'service_class': ('apps.superadmin.models', 'LocationCategory', 'name'),
+    'worker_skill': ('apps.superadmin.models', 'ManPowerWorkType', 'name'),
+    'skill': ('apps.superadmin.models', 'ManPowerWorkType', 'name'),
+    'guideline_category': ('apps.superadmin.models', 'GuidelineCategory', 'name'),
 }
 
 @csrf_exempt
 def quick_list_master_items(request):
     import importlib
     from django.http import JsonResponse
+    from apps.superadmin.master_utils import normalize_master_name
     
     item_type = request.GET.get('item_type') or request.POST.get('item_type')
     if not item_type or item_type not in MASTER_TYPE_MODEL_MAP:
@@ -7380,13 +8387,41 @@ def quick_list_master_items(request):
     model = getattr(mod, model_name)
     
     qs = model.objects.all()
+    if hasattr(model, 'is_active'):
+        qs = qs.filter(is_active=True)
+
+    profile = None
     if item_type in ['vendor', 'customer']:
-        profile = get_farmer_profile(request.user)
+        profile = get_farmer_profile(request)
         if profile:
             qs = qs.filter(farmer=profile)
             
+    query = request.GET.get('q') or request.GET.get('query') or request.POST.get('q') or request.POST.get('query')
+    clean_q = normalize_master_name(query) if query else ""
+
+    exact_match = None
+    is_duplicate = False
+
+    if clean_q:
+        exact_qs = model.objects.filter(**{f"{name_field}__iexact": clean_q})
+        if hasattr(model, 'is_active'):
+            exact_qs = exact_qs.filter(is_active=True)
+        if item_type in ['vendor', 'customer'] and profile:
+            exact_qs = exact_qs.filter(farmer=profile)
+        exact_obj = exact_qs.first()
+        if exact_obj:
+            is_duplicate = item_type != 'vendor'
+            exact_match = {
+                'id': exact_obj.id,
+                'name': getattr(exact_obj, name_field, str(exact_obj))
+            }
+            if item_type == 'vendor':
+                exact_match['mobile_number'] = getattr(exact_obj, 'mobile_number', '') or ''
+        qs = qs.filter(**{f"{name_field}__icontains": clean_q})
+
     items = []
-    for obj in qs.order_by('id'):
+    limit = 60 if clean_q else 200
+    for obj in qs.order_by('id')[:limit]:
         label = getattr(obj, name_field, None)
         if not label:
             label = str(obj)
@@ -7401,6 +8436,27 @@ def quick_list_master_items(request):
         elif item_type == 'inventory_category' and getattr(obj, 'layout_type', None):
             item_entry['subtitle'] = f"Layout: {obj.layout_type}"
             item_entry['layout_type'] = obj.layout_type
+        elif item_type == 'vendor':
+            extra = []
+            business = getattr(obj, 'business_name', None) or getattr(obj, 'shop_name', None)
+            if business and business.casefold() != str(label).casefold():
+                extra.append(business)
+            if getattr(obj, 'mobile_number', None):
+                extra.append(obj.mobile_number)
+            location = ', '.join(filter(None, [
+                getattr(obj, 'taluk', None),
+                getattr(obj, 'district', None),
+                getattr(obj, 'state', None),
+            ]))
+            if location:
+                extra.append(location)
+            item_entry['mobile_number'] = getattr(obj, 'mobile_number', '') or ''
+            item_entry['business_name'] = getattr(obj, 'business_name', '') or ''
+            item_entry['shop_name'] = getattr(obj, 'shop_name', '') or ''
+            if extra:
+                item_entry['subtitle'] = " | ".join(extra)
+            if exact_match and exact_match['id'] == obj.id:
+                exact_match.update(item_entry)
         elif item_type == 'customer':
             extra = []
             if getattr(obj, 'company_name', None):
@@ -7410,15 +8466,19 @@ def quick_list_master_items(request):
             if extra:
                 item_entry['subtitle'] = " • ".join(extra)
         items.append(item_entry)
-    return JsonResponse({'success': True, 'item_type': item_type, 'items': items})
+
+    return JsonResponse({
+        'success': True,
+        'item_type': item_type,
+        'items': items,
+        'exact_match': exact_match,
+        'is_duplicate': is_duplicate
+    })
 
 @csrf_exempt
 def quick_delete_master_item(request):
     import importlib
     from django.http import JsonResponse
-    
-    if get_active_manager_staff(request):
-        return JsonResponse({'success': False, 'error': 'Managers do not have permission to delete master options.'})
 
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'POST method required'})
@@ -7439,11 +8499,17 @@ def quick_delete_master_item(request):
             return JsonResponse({'success': False, 'error': 'Item not found'})
             
         if item_type in ['vendor', 'customer']:
-            profile = get_farmer_profile(request.user)
+            profile = get_farmer_profile(request)
             if profile and hasattr(obj, 'farmer') and obj.farmer != profile:
                 return JsonResponse({'success': False, 'error': 'Unauthorized'})
                 
         name_val = getattr(obj, name_field, str(obj))
+
+        from apps.farmer.deletion_rules import master_item_delete_block_reason
+        block_reason = master_item_delete_block_reason(item_type, obj, name_val)
+        if block_reason:
+            return JsonResponse({'success': False, 'error': block_reason})
+
         obj.delete()
         return JsonResponse({'success': True, 'id': item_id, 'name': name_val, 'item_type': item_type})
     except Exception as e:
@@ -7532,7 +8598,7 @@ def pay_customer_outstanding_api(request):
     from django.db.models import Q
     from apps.farmer.models import FarmerOutstanding, LedgerTransaction, CropSplit, FarmerCustomer
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         try:
@@ -7759,14 +8825,17 @@ def add_customer_outstanding(request):
 @csrf_exempt
 def add_transaction(request):
     import datetime
+    import math
     from django.http import JsonResponse
+    from django.db import transaction as db_transaction
+    from apps.farmer.expense_audit import expense_snapshot, is_expense, record_expense_edit
     from apps.farmer.models import LedgerTransaction
 
     if request.method != "POST":
         return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
     try:
-        profile = get_farmer_profile(request.user)
+        profile = get_farmer_profile(request)
 
         # ── Core fields ─────────────────────────────────────────────
         description  = (request.POST.get('description') or '').strip()
@@ -7821,6 +8890,9 @@ def add_transaction(request):
             crop_split_instance = CropSplit.objects.filter(id=crop_split_id, farm__farmer=profile).first()
             if not crop_split_instance:
                 return JsonResponse({'success': False, 'error': 'Crop not found.'})
+            inactive_resp = _reject_if_split_inactive(crop_split_instance)
+            if inactive_resp:
+                return inactive_resp
             if is_outflow and not request.POST.get('transaction_id') and (
                 crop_split_instance.stage in ('Harvested', 'Sold') or crop_split_instance.is_completed
             ):
@@ -7828,19 +8900,45 @@ def add_transaction(request):
             tags = f"{tags} | Crop Split ID: {crop_split_id} | CropSplit #{crop_split_id}"
 
         # ── Vendor ──────────────────────────────────────────────────
-        vendor_name = (request.POST.get('vendor') or '').strip()
+        vendor_value = (request.POST.get('vendor') or '').strip()
+        vendor_name = vendor_value
         vendor_instance = None
-        if vendor_name:
+        if vendor_value:
             from apps.farmer.models import FarmerVendor
-            vendor_instance = FarmerVendor.objects.filter(
-                farmer=profile, vendor_name=vendor_name
-            ).first()
+            if vendor_value.isdigit():
+                vendor_instance = FarmerVendor.objects.filter(
+                    farmer=profile, id=vendor_value
+                ).first()
+            if not vendor_instance:
+                vendor_instance = FarmerVendor.objects.filter(
+                    farmer=profile, vendor_name__iexact=vendor_value
+                ).first()
+            if vendor_instance:
+                vendor_name = vendor_instance.vendor_name
 
         # ── Outstanding balance ─────────────────────────────────────
         try:
             balance_amount = float(request.POST.get('balance_amount', 0) or 0)
         except (ValueError, TypeError):
             balance_amount = 0.0
+
+        actual_amount = abs(amount)
+        if is_outflow and (not math.isfinite(actual_amount) or actual_amount <= 0):
+            return JsonResponse({'success': False, 'error': 'Actual Price must be greater than zero.'})
+
+        paid_amount_raw = request.POST.get('paid_amount')
+        if paid_amount_raw not in (None, ''):
+            try:
+                paid_amount = float(paid_amount_raw)
+            except (ValueError, TypeError):
+                return JsonResponse({'success': False, 'error': 'Please enter a valid Paid Amount.'})
+            if not math.isfinite(paid_amount) or paid_amount < 0:
+                return JsonResponse({'success': False, 'error': 'Paid Amount cannot be negative.'})
+            if paid_amount > actual_amount:
+                return JsonResponse({'success': False, 'error': 'Paid Amount cannot exceed Actual Price.'})
+            balance_amount = max(0.0, actual_amount - paid_amount)
+        elif not math.isfinite(balance_amount) or balance_amount < 0 or balance_amount > actual_amount:
+            return JsonResponse({'success': False, 'error': 'Invalid outstanding balance.'})
 
         # ── Quantity / Unit ─────────────────────────────────────────
         qty_raw = request.POST.get('quantity')
@@ -7865,7 +8963,7 @@ def add_transaction(request):
 
         # ── Document upload ─────────────────────────────────────────
         document_file = request.FILES.get('document_file')
-        document_type = request.POST.get('document_type', 'My Expenses')
+        document_type = (request.POST.get('document_type') or 'My Expenses').strip()
         if document_file:
             from auth.helpers import validate_uploaded_file
             valid_doc, doc_err = validate_uploaded_file(document_file)
@@ -7893,30 +8991,47 @@ def add_transaction(request):
         # ── Create or Update transaction ────────────────────────────
         transaction_id = request.POST.get('transaction_id')
         if transaction_id:
-            transaction = LedgerTransaction.objects.filter(id=transaction_id, farmer=profile).first()
-            if not transaction:
-                return JsonResponse({'success': False, 'error': 'Transaction not found.'})
-            transaction.farm = farm_instance
-            transaction.vendor = vendor_instance
-            transaction.close_date = close_date
-            transaction.description = description
-            transaction.payment_method = payment_method
-            transaction.category = category
-            transaction.category_color = category_color
-            transaction.tags = tags
-            transaction.status = status
-            transaction.amount = amount
-            transaction.balance_due = balance_amount
-            transaction.quantity = qty
-            transaction.unit = unit
-            transaction.is_recurring = is_recurring
-            transaction.repeat_cycle = repeat_cycle
-            transaction.reminder_type = reminder_type
-            transaction.reminder_custom_date = reminder_custom_date
-            if is_recurring and not transaction.next_due_date:
-                from apps.farmer.recurring_utils import calculate_next_recurring_date
-                transaction.next_due_date = calculate_next_recurring_date(close_date, repeat_cycle)
-            transaction.save()
+            with db_transaction.atomic():
+                transaction = LedgerTransaction.objects.select_for_update().filter(id=transaction_id, farmer=profile).first()
+                if not transaction:
+                    return JsonResponse({'success': False, 'error': 'Transaction not found.'})
+                existing_split = _resolve_split_from_tags(profile, transaction.tags, transaction.description)
+                inactive_existing_resp = _reject_if_split_inactive(existing_split)
+                if inactive_existing_resp:
+                    return inactive_existing_resp
+                before = expense_snapshot(transaction) if is_expense(transaction) or is_outflow else None
+                if is_expense(transaction) and not is_outflow:
+                    return JsonResponse({'success': False, 'error': 'An expense cannot be changed to an income record.'})
+                existing_document = transaction.document
+                if not document_file and existing_document:
+                    existing_document.category = document_type
+                    existing_document.save(update_fields=['category'])
+                    if 'Doc ID:' not in tags:
+                        tags = f"{tags} | Doc ID: {existing_document.id}"
+                transaction.farm = farm_instance
+                transaction.vendor = vendor_instance
+                transaction.close_date = close_date
+                transaction.description = description
+                transaction.payment_method = payment_method
+                transaction.category = category
+                transaction.category_color = category_color
+                transaction.tags = tags
+                transaction.status = status
+                transaction.amount = amount
+                transaction.balance_due = balance_amount
+                transaction.quantity = qty
+                transaction.unit = unit
+                transaction.is_recurring = is_recurring
+                transaction.repeat_cycle = repeat_cycle
+                transaction.reminder_type = reminder_type
+                transaction.reminder_custom_date = reminder_custom_date
+                if is_recurring and not transaction.next_due_date:
+                    from apps.farmer.recurring_utils import calculate_next_recurring_date
+                    transaction.next_due_date = calculate_next_recurring_date(close_date, repeat_cycle)
+                transaction.save()
+                if before is not None:
+                    _sync_expense_outstanding(transaction)
+                    record_expense_edit(transaction, request.user, before)
         else:
             next_date = None
             if is_recurring:
@@ -7954,22 +9069,8 @@ def add_transaction(request):
                 pass
 
         # ── Create outstanding if balance > 0 ───────────────────────
-        if is_outflow and balance_amount > 0:
-            from apps.farmer.models import FarmerOutstanding
-            invoice_ref = (
-                f"Vendor: {vendor_instance.vendor_name if vendor_instance else vendor_name} - {description}"
-                if vendor_name else f"Expense: {description}"
-            )
-            FarmerOutstanding.objects.create(
-                farmer=profile,
-                farm=farm_instance,
-                vendor=vendor_instance,
-                invoice_no=invoice_ref,
-                due_date=close_date,
-                amount_total=balance_amount,
-                amount_paid=0,
-                status='Unpaid'
-            )
+        if is_outflow and not transaction_id:
+            _sync_expense_outstanding(transaction)
 
         # ── Customer outstanding (inflow with Pending status) ───────
         elif not is_outflow and status in ['Pending', 'In Transit']:
@@ -7981,7 +9082,7 @@ def add_transaction(request):
                 farmer=profile,
                 farm=farm_instance,
                 customer=customer_instance,
-                invoice_no=f"Customer: {description} - {category} ({tags})",
+                invoice_no=f"Customer: {description} - {category} ({tags})"[:100],
                 due_date=close_date,
                 amount_total=abs(amount),
                 amount_paid=0,
@@ -8086,14 +9187,15 @@ def add_transaction(request):
                 logging.error(f"Error syncing crop yield during sale: {e}")
 
         from django.contrib import messages
-        messages.success(request, 'Transaction logged successfully!')
-        log_action(
-            request,
-            "Expense Logged",
-            f"Expense '{description}' (₹{abs(amount)}) recorded under {category}.",
-            icon_class="ri-money-dollar-circle-line",
-            bg_color="success"
-        )
+        messages.success(request, 'Expense updated successfully!' if is_outflow and transaction_id else 'Transaction logged successfully!')
+        if not (is_outflow and transaction_id):
+            log_action(
+                request,
+                "Expense Logged",
+                f"Expense '{description}' (₹{abs(amount)}) recorded under {category}.",
+                icon_class="ri-money-dollar-circle-line",
+                bg_color="success",
+            )
         return JsonResponse({
             'success': True,
             'id': transaction.id,
@@ -8109,22 +9211,24 @@ def add_transaction(request):
 def delete_transaction(request):
     from django.http import JsonResponse
     from apps.farmer.models import LedgerTransaction
+    from apps.farmer.workspaces import resolve_workspace
 
     if request.method != "POST":
         return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
-    # Only direct farmer can delete transactions (not manager/staff)
-    active_role = request.session.get('active_role')
-    is_acting_as_staff = (active_role == 'manager') or bool(get_active_manager_staff(request))
-    if is_acting_as_staff:
-        return JsonResponse({'success': False, 'error': 'Permission denied. Only the primary Farmer account can delete expense records.'})
+    farmer_prof, manager = resolve_workspace(request)
+    if not farmer_prof or manager is not None or farmer_prof.user_id != request.user.pk:
+        return JsonResponse({'success': False, 'error': 'Permission denied. Only the primary Farmer account can delete ledger records.'})
 
-    farmer_prof = get_farmer_profile(request.user)
     try:
         t_id = request.POST.get('transaction_id')
         item = LedgerTransaction.objects.filter(id=t_id, farmer=farmer_prof).first()
         if not item:
             return JsonResponse({'success': False, 'error': 'Expense record not found.'})
+        linked_split = _resolve_split_from_tags(farmer_prof, item.tags, item.description)
+        inactive_resp = _reject_if_split_inactive(linked_split)
+        if inactive_resp:
+            return inactive_resp
 
         desc = item.description
 
@@ -8229,7 +9333,7 @@ def update_transaction_status(request):
     from django.http import JsonResponse
     from apps.farmer.models import LedgerTransaction
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         try:
@@ -8249,14 +9353,20 @@ def delete_customer(request):
     from django.http import JsonResponse
     from apps.farmer.models import FarmerCustomer
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         try:
             c_id = request.POST.get('customer_id')
             cust = FarmerCustomer.objects.filter(id=c_id, farmer=farmer_prof).first()
-            c_name = cust.name if cust else "Customer"
-            if cust: cust.delete()
+            if not cust:
+                return JsonResponse({'success': False, 'error': 'Customer not found.'})
+            from apps.farmer.deletion_rules import master_item_delete_block_reason
+            block_reason = master_item_delete_block_reason("customer", cust, cust.name)
+            if block_reason:
+                return JsonResponse({'success': False, 'error': block_reason})
+            c_name = cust.name
+            cust.delete()
             from django.contrib import messages
             messages.success(request, 'Customer removed successfully!')
             log_action(request, "Customer Deleted", f"Customer '{c_name}' removed.", icon_class="ri-user-unfollow-line", bg_color="danger")
@@ -8298,14 +9408,22 @@ def delete_outstanding(request):
     from django.http import JsonResponse
     from apps.farmer.models import FarmerOutstanding
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
 
-    if request.method == "POST":
+    if request.method == "POST" and farmer_prof:
         try:
             o_id = request.POST.get('outstanding_id')
-            FarmerOutstanding.objects.filter(id=o_id, farmer=farmer_prof).delete()
+            outstanding = FarmerOutstanding.objects.filter(id=o_id, farmer=farmer_prof).first()
+            if not outstanding:
+                return JsonResponse({'success': False, 'error': 'Outstanding record not found.'})
+            if re.search(r'\[Expense #\d+\]', outstanding.invoice_no or ''):
+                return JsonResponse({
+                    'success': False,
+                    'error': 'This bill is linked to an expense. Use Settle / Pay to record payment or edit the expense in the Expense Ledger.',
+                })
+            outstanding.delete()
             from django.contrib import messages
-            messages.success(request, 'Liability cleared successfully!')
+            messages.success(request, 'Outstanding liability removed.')
             log_action(request, "Outstanding Record Deleted", f"Liability record #{o_id} deleted.", icon_class="ri-delete-bin-line", bg_color="danger")
             return JsonResponse({'success': True})
         except Exception as e:
@@ -8314,10 +9432,11 @@ def delete_outstanding(request):
 
 @csrf_exempt
 def pay_outstanding(request):
+    import re
     from django.http import JsonResponse
     from apps.farmer.models import FarmerOutstanding, LedgerTransaction, Farm
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         try:
@@ -8328,6 +9447,12 @@ def pay_outstanding(request):
             target_farm = getattr(outstanding, 'farm', None)
             target_vendor = getattr(outstanding, 'vendor', None)
             orig_txn = None
+
+            expense_match = re.search(r'\[Expense #(\d+)\]', outstanding.invoice_no or '')
+            if expense_match:
+                orig_txn = LedgerTransaction.objects.filter(
+                    id=int(expense_match.group(1)), farmer=farmer_prof
+                ).first()
 
             # Look up matching original transaction to inherit farm/category and reconcile balance
             clean_invoice = outstanding.invoice_no or ''
@@ -8340,7 +9465,7 @@ def pay_outstanding(request):
             matching_txns = LedgerTransaction.objects.filter(farmer=farmer_prof)
             if target_vendor:
                 matching_txns = matching_txns.filter(vendor=target_vendor)
-            if item_desc:
+            if not orig_txn and item_desc:
                 orig_txn = matching_txns.filter(description__icontains=item_desc).exclude(category='Liability Payment').order_by('-id').first()
             if not orig_txn and target_vendor:
                 orig_txn = matching_txns.exclude(category='Liability Payment').order_by('-id').first()
@@ -8350,28 +9475,18 @@ def pay_outstanding(request):
             if not target_vendor and orig_txn and orig_txn.vendor:
                 target_vendor = orig_txn.vendor
 
-            target_category = orig_txn.category if (orig_txn and orig_txn.category) else "Liability Payment"
-            target_color = orig_txn.category_color if (orig_txn and orig_txn.category_color) else "#6c757d"
-
-            # Log the cash payment transaction before clearing liability
+            # The original expense already records the complete cost. Settling the
+            # due must clear its balance, not create a second expense transaction.
             payment_amount = outstanding.amount_total - outstanding.amount_paid
-            if payment_amount > 0:
-                import datetime
+            if payment_amount <= 0:
+                return JsonResponse({'success': False, 'error': 'This liability is already paid.'})
 
-                desc = f"Settled Liability: {outstanding.invoice_no}"
-
-                LedgerTransaction.objects.create(
-                    farmer=farmer_prof,
-                    farm=target_farm,
-                    vendor=target_vendor,
-                    close_date=datetime.date.today(),
-                    description=desc,
-                    category=target_category,
-                    category_color=target_color,
-                    tags="Outflow" if 'Vendor:' in outstanding.invoice_no else "Inflow",
-                    status="Cost" if 'Vendor:' in outstanding.invoice_no else "Income",
-                    amount=-payment_amount if 'Vendor:' in outstanding.invoice_no else payment_amount
-                )
+            if orig_txn and 'Vendor:' in outstanding.invoice_no:
+                orig_txn.balance_due = 0
+                orig_txn.save(update_fields=['balance_due'])
+                synced_outstanding = _sync_expense_outstanding(orig_txn)
+                if synced_outstanding:
+                    outstanding = synced_outstanding
 
             outstanding.amount_paid = outstanding.amount_total
             outstanding.status = 'Paid'
@@ -8387,6 +9502,16 @@ def pay_outstanding(request):
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 def vendor(request):
+    import re
+
+    def canonical_vendor_mobile(value):
+        digits = re.sub(r'\D', '', value or '')
+        if len(digits) == 12 and digits.startswith('91'):
+            digits = digits[-10:]
+        elif len(digits) == 11 and digits.startswith('0'):
+            digits = digits[-10:]
+        return digits
+
     if request.method == "POST" and request.POST.get("action") in ("add_vendor", "edit_vendor"):
         from apps.farmer.validation import pincode_error
         error = pincode_error(request)
@@ -8396,6 +9521,7 @@ def vendor(request):
     from apps.farmer.models import FarmerVendor, FarmerOutstanding, LedgerTransaction
     from apps.superadmin.models import DocumentType
     profile = get_farmer_profile(request.user)
+    _reconcile_farmer_expense_outstandings(profile)
 
     if request.method == "POST":
         action = request.POST.get('action')
@@ -8405,6 +9531,21 @@ def vendor(request):
         district_name = ""
         taluk_name = ""
         if action in ("add_vendor", "edit_vendor"):
+            submitted_name = (request.POST.get('vendor_name') or '').strip()
+            submitted_mobile = (request.POST.get('mobile_number') or '').strip()
+            mobile_key = canonical_vendor_mobile(submitted_mobile)
+            if not submitted_name or len(mobile_key) != 10:
+                messages.error(request, 'Vendor name and a valid 10-digit mobile number are required.')
+                return redirect('farmer-vendor')
+            duplicate_candidates = FarmerVendor.objects.filter(
+                farmer=profile, vendor_name__iexact=submitted_name
+            )
+            if action == 'edit_vendor':
+                duplicate_candidates = duplicate_candidates.exclude(id=request.POST.get('vendor_id'))
+            if any(canonical_vendor_mobile(v.mobile_number) == mobile_key for v in duplicate_candidates):
+                messages.error(request, 'A vendor with this name and mobile number already exists.')
+                return redirect('farmer-vendor')
+
             state_val = request.POST.get('state')
             district_val = request.POST.get('district')
             taluk_val = request.POST.get('taluk')
@@ -8488,14 +9629,20 @@ def vendor(request):
                     # Maintain ID & name consistency across all connected transactions and outstandings
                     if old_name:
                         for o in FarmerOutstanding.objects.filter(farmer=profile):
-                            if o.vendor_id == v.id or (old_name and old_name in o.invoice_no) or (new_name and new_name in o.invoice_no):
+                            if o.vendor_id == v.id:
                                 o.vendor = v
                                 if old_name and old_name != new_name and old_name in o.invoice_no:
-                                    o.invoice_no = o.invoice_no.replace(old_name, new_name)
+                                    updated_inv = o.invoice_no.replace(old_name, new_name)
+                                    marker_match = re.search(r'(\s*\[Expense #\d+\])$', updated_inv)
+                                    if len(updated_inv) > 100 and marker_match:
+                                        suffix = marker_match.group(1)
+                                        head = updated_inv[:len(updated_inv) - len(suffix)]
+                                        updated_inv = f"{head[:100 - len(suffix) - 3].rstrip()}...{suffix}"
+                                    o.invoice_no = updated_inv[:100]
                                 o.save()
 
                         for t in LedgerTransaction.objects.filter(farmer=profile):
-                            if t.vendor_id == v.id or (old_name and old_name in t.description) or (new_name and new_name in t.description):
+                            if t.vendor_id == v.id:
                                 t.vendor = v
                                 if old_name and old_name != new_name and old_name in t.description:
                                     t.description = t.description.replace(old_name, new_name)
@@ -8507,8 +9654,17 @@ def vendor(request):
                 return redirect('farmer-vendor')
         elif action == "delete_vendor":
             vendor_id = request.POST.get('vendor_id')
-            FarmerVendor.objects.filter(id=vendor_id, farmer=profile).delete()
-            messages.success(request, 'Vendor deleted successfully!')
+            vendor_obj = FarmerVendor.objects.filter(id=vendor_id, farmer=profile).first()
+            if vendor_obj:
+                from apps.farmer.deletion_rules import master_item_delete_block_reason
+                block_reason = master_item_delete_block_reason("vendor", vendor_obj, vendor_obj.vendor_name)
+                if block_reason:
+                    messages.error(request, block_reason)
+                    return redirect('farmer-vendor')
+                vendor_obj.delete()
+                messages.success(request, 'Vendor deleted successfully!')
+            else:
+                messages.error(request, 'Vendor not found.')
             return redirect('farmer-vendor')
 
     vendors = FarmerVendor.objects.filter(farmer=profile).select_related('document').order_by('-created_at')
@@ -8554,17 +9710,17 @@ def vendor(request):
                 v.district_id = str(dt.id)
                 v.taluks = list(Taluk.objects.filter(city=dt).order_by('name').values('id', 'name'))
 
-        # Match invoice_no containing vendor name or part of name
-        parts = [p for p in v.vendor_name.split() if len(p) > 2]
+        # Link only legacy records that use the complete vendor name.  Partial
+        # name matching can assign another vendor's balance to a new vendor
+        # (for example, when both names contain "Arunachalam").
         from django.db.models import Q
-        q_outs = Q(invoice_no__icontains=v.vendor_name)
+        q_outs = Q(invoice_no__istartswith=f"Vendor: {v.vendor_name} -")
         q_txs = Q(description__icontains=v.vendor_name)
-        for p in parts:
-            q_outs.add(Q(invoice_no__icontains=p), Q.OR)
-            q_txs.add(Q(description__icontains=p), Q.OR)
 
-        FarmerOutstanding.objects.filter(farmer=profile, vendor__isnull=True).filter(q_outs).update(vendor=v)
-        LedgerTransaction.objects.filter(farmer=profile, vendor__isnull=True).filter(q_txs).update(vendor=v)
+        # A full-name legacy match is safe only when that vendor name is unique.
+        if FarmerVendor.objects.filter(farmer=profile, vendor_name__iexact=v.vendor_name).count() == 1:
+            FarmerOutstanding.objects.filter(farmer=profile, vendor__isnull=True).filter(q_outs).update(vendor=v)
+            LedgerTransaction.objects.filter(farmer=profile, vendor__isnull=True).filter(q_txs).update(vendor=v)
 
     states = State.objects.filter(country__name__iexact='India').order_by('name')
     if not states.exists():
@@ -8588,7 +9744,7 @@ def inventory(request):
 
     profile = get_farmer_profile(request.user)
     inventory_items = FarmerInventory.objects.filter(farmer=profile).order_by('-created_at')
-    farms = Farm.objects.filter(farmer=profile).order_by('land_name')
+    farms = Farm.objects.filter(farmer=profile).exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]').order_by('land_name')
     vendors = FarmerVendor.objects.filter(farmer=profile).order_by('vendor_name')
 
     # Get categories list from database settings
@@ -8633,6 +9789,10 @@ def inventory(request):
     mach_q |= (Q(license_plate__isnull=False) & ~Q(license_plate=''))
 
     vehicles = inventory_items.filter(mach_q)
+    vehicle_categories = (
+        vehicles.exclude(category__isnull=True).exclude(category='')
+        .order_by('category').values_list('category', flat=True).distinct()
+    )
     warehouse = inventory_items.exclude(id__in=vehicles.values_list('id', flat=True))
 
     low_stock_items = warehouse.filter(quantity__lte=F('safety_stock'), quantity__gt=0).count()
@@ -8821,8 +9981,17 @@ def inventory(request):
 
     all_crop_losses = CropHarvestLoss.objects.filter(farmer=profile).select_related('split', 'split__farm', 'split__crop').order_by('-loss_date', '-id')
 
+    from apps.farmer.inventory_movements import inventory_kind, inventory_status_options
+    stock_log_items = list(inventory_items.order_by('item_name'))
+    movement_layouts = {name.casefold(): layout for name, layout in InventoryCategory.objects.values_list('name', 'layout_type')}
+    for item in stock_log_items:
+        item.movement_kind = inventory_kind(item, movement_layouts)
+    for item in vehicles:
+        item.status_options = inventory_status_options(item, inventory_kind(item, movement_layouts))
+
     context = {
         'vehicles': vehicles,
+        'vehicle_categories': vehicle_categories,
         'warehouse': warehouse,
         'total_vehicles': total_vehicles,
         'total_tools': total_tools,
@@ -8837,7 +10006,7 @@ def inventory(request):
         'has_fuel_type': any(t.name.strip().lower() == 'fuel' for t in inventory_types),
         'dropdown_categories': dropdown_categories,
         'category_layouts_json': category_layouts_json,
-        'all_inventory_items': inventory_items.order_by('item_name'),
+        'all_inventory_items': stock_log_items,
         'total_inventory_value': total_inventory_value,
         'vendors': vendors,
         'farms': farms,
@@ -8858,7 +10027,7 @@ def record_crop_loss(request):
     import datetime
 
     if request.method == 'POST':
-        profile = get_farmer_profile(request.user)
+        profile = get_farmer_profile(request) or get_farmer_profile(request.user)
         split_id = request.POST.get('split_id')
         loss_qty_raw = request.POST.get('loss_quantity', '0')
         loss_reason = (request.POST.get('loss_reason') or 'Spoilage / Rot').strip()
@@ -9023,46 +10192,20 @@ def add_stock_log(request):
     from django.http import HttpResponseRedirect
     from django.contrib import messages
     from apps.farmer.models import FarmerInventory
+    from apps.farmer.inventory_movements import record_movement
     if request.method == 'POST':
-        profile = get_farmer_profile(request.user)
-        item_id = request.POST.get('item_id')
-        action = request.POST.get('action')  # 'add', 'remove', 'adjust'
-        quantity = request.POST.get('quantity', 0)
-        notes = request.POST.get('notes', '').strip()
-        log_date = request.POST.get('log_date', '')
+        profile = get_farmer_profile(request) or get_farmer_profile(request.user)
         try:
-            qty = float(quantity)
-        except (ValueError, TypeError):
-            qty = 0
-        try:
-            item = FarmerInventory.objects.get(id=item_id, farmer=profile)
-            old_qty = float(item.quantity or 0)
-            if action == 'add':
-                item.quantity = old_qty + qty
-            elif action == 'remove':
-                if qty > old_qty:
-                    messages.error(request, f"Cannot deduct {qty} {item.unit}. Only {old_qty} {item.unit} available in stock.")
-                    return HttpResponseRedirect(request.META.get('HTTP_REFERER', '/farmer/inventory/'))
-                item.quantity = old_qty - qty
-            elif action == 'adjust':
-                item.quantity = qty
-            new_qty = float(item.quantity)
-            item.save()
-            # Save the log entry
-            from apps.farmer.models import InventoryStockLog
-            import datetime
-            InventoryStockLog.objects.create(
-                inventory=item,
-                action=action if action in ['add','remove'] else 'add',
-                quantity=qty,
-                notes=notes,
-                log_date=log_date or datetime.date.today(),
-                qty_before=old_qty,
-                qty_after=new_qty,
+            item = record_movement(
+                profile, request.POST.get('item_id'), request.POST.get('action'),
+                quantity=request.POST.get('quantity'), out_log_id=request.POST.get('out_log_id'),
+                notes=request.POST.get('notes', '').strip(), log_date=request.POST.get('log_date'),
             )
-            messages.success(request, f"Stock log saved: {item.item_name} updated to {item.quantity} {item.unit}.")
+            messages.success(request, f"Stock log saved for {item.item_name}.")
         except FarmerInventory.DoesNotExist:
             messages.error(request, "Inventory item not found.")
+        except ValueError as error:
+            messages.error(request, str(error))
     return HttpResponseRedirect(request.META.get('HTTP_REFERER', '/farmer/inventory/'))
 
 
@@ -9097,6 +10240,7 @@ def inventory_stock_logs_api(request, item_id):
         data.append({
             'id': log.id,
             'action': log.action,
+            'out_log_id': log.returned_from_id,
             'quantity': log.quantity,
             'unit': item.unit,
             'notes': log.notes or '',
@@ -9150,14 +10294,33 @@ def inventory_stock_logs_api(request, item_id):
 
 def inventory_out_logs(request):
     from apps.farmer.models import InventoryStockLog
+    from apps.farmer.inventory_movements import CHECKED_OUT_STATUSES, checkout_logs, inventory_kind, returnable_quantity
+    from apps.superadmin.models import InventoryCategory
     from django.shortcuts import render
     profile = get_farmer_profile(request.user)
     
-    # Get all logs with action = 'remove' belonging to this farmer's inventory items
-    out_logs = InventoryStockLog.objects.filter(
-        inventory__farmer=profile, 
-        action='remove'
-    ).select_related('inventory').order_by('-created_at')
+    logs = checkout_logs(InventoryStockLog.objects.filter(inventory__farmer=profile))
+    logs = logs.select_related('inventory').prefetch_related('return_logs').order_by('-created_at', '-id')
+    out_logs = []
+    layouts = {name.casefold(): layout for name, layout in InventoryCategory.objects.values_list('name', 'layout_type')}
+    kinds = {}
+    machinery_seen = set()
+    for log in logs:
+        if log.inventory_id not in kinds:
+            kinds[log.inventory_id] = inventory_kind(log.inventory, layouts)
+        log.is_machinery = kinds[log.inventory_id] == 'machinery'
+        log.is_tool = kinds[log.inventory_id] == 'tools'
+        if log.is_machinery:
+            if log.inventory_id in machinery_seen:
+                continue
+            machinery_seen.add(log.inventory_id)
+            if log.inventory.status not in CHECKED_OUT_STATUSES or log.return_logs.all():
+                continue
+        else:
+            log.remaining_quantity = returnable_quantity(log)
+            if not log.remaining_quantity:
+                continue
+        out_logs.append(log)
     
     context = {
         'out_logs': out_logs,
@@ -9167,7 +10330,8 @@ def inventory_out_logs(request):
 
 def return_out_logs_api(request):
     from django.http import JsonResponse
-    from apps.farmer.models import InventoryStockLog
+    from apps.farmer.models import FarmerInventory, InventoryStockLog
+    from apps.farmer.inventory_movements import checkout_logs, record_movement
     import json
     
     if request.method != 'POST':
@@ -9176,36 +10340,30 @@ def return_out_logs_api(request):
     profile = get_farmer_profile(request.user)
     try:
         data = json.loads(request.body)
-        log_ids = data.get('log_ids', [])
-    except Exception:
-        return JsonResponse({'success': False, 'message': 'Invalid JSON data.'})
-        
-    if not log_ids:
-        return JsonResponse({'success': False, 'message': 'No logs selected.'})
-        
-    # Process each log
-    success_count = 0
-    logs = InventoryStockLog.objects.filter(id__in=log_ids, inventory__farmer=profile, action='remove')
-    for log in logs:
-        inventory = log.inventory
-        old_qty = float(inventory.quantity or 0)
-        qty_to_add = float(log.quantity or 0)
-        
-        # Update inventory quantity
-        inventory.quantity = old_qty + qty_to_add
-        inventory.save()
-        
-        # Update log to show it was marked 'In' (Returned)
-        log.action = 'add'
-        log.notes = (log.notes or "") + " (Returned to Stock)"
-        log.qty_before = old_qty
-        log.qty_after = inventory.quantity
-        log.save()
-        success_count += 1
+        entries = data.get('returns')
+        if entries is None:
+            entries = [{'log_id': log_id} for log_id in data.get('log_ids', [])]
+        quantities = {int(entry['log_id']): entry.get('quantity') for entry in entries}
+        if not quantities or len(quantities) != len(entries):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return JsonResponse({'success': False, 'message': 'Select valid Out records and return quantities.'})
+
+    try:
+        with transaction.atomic():
+            logs = list(checkout_logs(InventoryStockLog.objects.filter(
+                pk__in=quantities, inventory__farmer=profile,
+            )).order_by('inventory_id', 'pk'))
+            if len(logs) != len(quantities):
+                raise ValueError('One or more Out records are unavailable.')
+            for log in logs:
+                record_movement(profile, log.inventory_id, 'add', out_log_id=log.pk, quantity=quantities[log.pk])
+    except (FarmerInventory.DoesNotExist, ValueError) as error:
+        return JsonResponse({'success': False, 'message': str(error) or 'Inventory item not found.'})
         
     return JsonResponse({
         'success': True, 
-        'message': f'Successfully returned {success_count} item(s) back to stock.'
+        'message': f'Return recorded for {len(logs)} item(s).'
     })
 
 def add_inventory(request):
@@ -9336,17 +10494,26 @@ def add_inventory(request):
     return redirect('farmer-inventory')
 
 @csrf_exempt
+@transaction.atomic
 def update_inventory(request):
     from django.contrib import messages
     from django.http import JsonResponse
     from apps.farmer.models import Farm, FarmerInventory, LedgerTransaction
+    from apps.farmer.inventory_movements import validate_machinery_status_edit
 
     if request.method == "POST":
         profile = get_farmer_profile(request.user)
         item_id = request.POST.get('item_id')
         if item_id and profile:
             try:
-                item = FarmerInventory.objects.get(id=item_id, farmer=profile)
+                item = FarmerInventory.objects.select_for_update().get(id=item_id, farmer=profile)
+                try:
+                    validate_machinery_status_edit(item, request.POST.get('status'))
+                except ValueError as error:
+                    if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.POST.get('is_ajax') == '1':
+                        return JsonResponse({'success': False, 'error': str(error)})
+                    messages.error(request, str(error))
+                    return redirect('farmer-inventory')
                 original_item_name = item.item_name
                 item.item_name = request.POST.get('item_name', item.item_name)
                 item.category = request.POST.get('category', item.category)
@@ -9511,6 +10678,7 @@ def delete_inventory(request):
 def update_inventory_status(request):
     from django.http import JsonResponse
     from apps.farmer.models import FarmerInventory
+    from apps.farmer.inventory_movements import change_inventory_status, inventory_status_options
 
     if request.method == "POST":
         profile = get_farmer_profile(request.user)
@@ -9518,19 +10686,28 @@ def update_inventory_status(request):
         status = request.POST.get('status')
         if item_id and status and profile:
             try:
-                item = FarmerInventory.objects.get(id=item_id, farmer=profile)
-                item.status = status
-                item.save()
+                item = change_inventory_status(profile, item_id, status)
                 log_action(request, "Inventory Status Changed", f"Item '{item.item_name}' status changed to '{status}'.", icon_class="ri-refresh-line", bg_color="info")
-                return JsonResponse({'success': True, 'status': status, 'message': f"Status updated to '{status}'"})
+                return JsonResponse({
+                    'success': True, 'status': item.status, 'status_options': inventory_status_options(item),
+                    'message': f"Status updated to '{item.status}'",
+                })
             except FarmerInventory.DoesNotExist:
                 return JsonResponse({'success': False, 'error': 'Item not found.'})
+            except ValueError as error:
+                current = FarmerInventory.objects.filter(id=item_id, farmer=profile).first()
+                return JsonResponse({
+                    'success': False, 'error': str(error),
+                    'status': current.status if current else None,
+                    'status_options': inventory_status_options(current) if current else [],
+                })
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
 @csrf_exempt
 def toggle_inventory_rental(request):
     from django.http import JsonResponse
     from apps.farmer.models import FarmerInventory
+    from apps.farmer.inventory_movements import inventory_kind, inventory_status_options
 
     if request.method == "POST":
         profile = get_farmer_profile(request.user)
@@ -9552,13 +10729,15 @@ def toggle_inventory_rental(request):
                             pass
                     if rental_unit:
                         item.rental_unit = str(rental_unit).strip()
-                    if item.status not in ['Available', 'Booked', 'Rented', 'Maintenance']:
+                fields = ['rental_available', 'rental_price', 'rental_unit']
+                if inventory_kind(item) != 'machinery':
+                    if rental_available and item.status not in ['Available', 'Booked', 'Rented', 'Maintenance']:
                         item.status = 'Available'
-                else:
-                    if item.status in ['Available', 'Booked', 'Rented']:
+                    elif not rental_available and item.status in ['Available', 'Booked', 'Rented']:
                         item.status = 'Operational'
+                    fields.append('status')
 
-                item.save()
+                item.save(update_fields=fields)
                 rate_text = f" at ₹{item.rental_price} / {item.rental_unit}" if rental_available and item.rental_price else ""
                 log_action(request, "Rental Status Changed", f"Item '{item.item_name}' rental availability changed to {'On' if rental_available else 'Off'}{rate_text}.", icon_class="ri-toggle-line", bg_color="info")
                 return JsonResponse({
@@ -9567,6 +10746,7 @@ def toggle_inventory_rental(request):
                     'rental_price': str(item.rental_price) if item.rental_price else '',
                     'rental_unit': item.rental_unit or 'Per Day',
                     'status': item.status,
+                    'status_options': inventory_status_options(item),
                     'message': f"Rental {'enabled' if rental_available else 'disabled'} successfully"
                 })
             except FarmerInventory.DoesNotExist:
@@ -9575,47 +10755,71 @@ def toggle_inventory_rental(request):
 @csrf_exempt
 def quick_add_inventory_category(request):
     from apps.superadmin.models import InventoryCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     from django.http import JsonResponse
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         layout_type = request.POST.get('layout_type', 'Warehouse').strip()
-        if name:
-            cat, created = get_or_reactivate_master(InventoryCategory, name=name, defaults={'layout_type': layout_type, 'is_active': True})
-            return JsonResponse({'success': True, 'name': cat.name, 'layout_type': cat.layout_type})
-        return JsonResponse({'success': False, 'error': 'Category name is required.'})
+        if not name:
+            return JsonResponse({'success': False, 'error': 'Category name is required.'})
+        cat, created = get_or_reactivate_master(InventoryCategory, name=name, defaults={'layout_type': layout_type, 'is_active': True})
+        if not created:
+            return duplicate_master_response('Inventory Category', cat)
+        return JsonResponse({'success': True, 'id': cat.id, 'name': cat.name, 'layout_type': cat.layout_type})
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 @csrf_exempt
 def quick_add_storage_location(request):
     from apps.superadmin.models import StorageLocation
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     from django.http import JsonResponse
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
-        if name:
-            loc, created = get_or_reactivate_master(StorageLocation, name=name, defaults={'is_active': True})
-            return JsonResponse({'success': True, 'name': loc.name})
-        return JsonResponse({'success': False, 'error': 'Location name is required.'})
+        name = normalize_master_name(request.POST.get('name', ''))
+        if not name:
+            return JsonResponse({'success': False, 'error': 'Location name is required.'})
+        loc, created = get_or_reactivate_master(StorageLocation, name=name, defaults={'is_active': True})
+        if not created:
+            return duplicate_master_response('Storage Location', loc)
+        return JsonResponse({'success': True, 'id': loc.id, 'name': loc.name})
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 @csrf_exempt
 def quick_add_inventory_type(request):
     from apps.superadmin.models import ProductType
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
     from django.http import JsonResponse
     if request.method == "POST":
-        name = request.POST.get('name', '').strip()
-        if name:
-            pt, created = get_or_reactivate_master(ProductType, name=name, defaults={'is_active': True})
-            return JsonResponse({'success': True, 'name': pt.name})
-        return JsonResponse({'success': False, 'error': 'Inventory type name is required.'})
+        name = normalize_master_name(request.POST.get('name', ''))
+        if not name:
+            return JsonResponse({'success': False, 'error': 'Inventory type name is required.'})
+        pt, created = get_or_reactivate_master(ProductType, name=name, defaults={'is_active': True})
+        if not created:
+            return duplicate_master_response('Inventory Type', pt)
+        return JsonResponse({'success': True, 'id': pt.id, 'name': pt.name})
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 def manage_employee(request):
+    from datetime import date, datetime, timedelta
     from collections import defaultdict
     from apps.farmer.models import FarmerStaff, StaffAdvance, StaffAttendance, StaffPayroll
 
     # Fetch staff
-    farmer_prof = get_farmer_profile(request.user)
-    staff_members = FarmerStaff.objects.filter(farmer=farmer_prof).select_related('designation')
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
+
+    # Auto-enforce package limits (including user managers on downgrade)
+    if farmer_prof:
+        active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
+        if active_sub and active_sub.package:
+            from apps.superadmin.subscription_utils import apply_package_farm_crop_limits
+            apply_package_farm_crop_limits(farmer_prof, active_sub.package)
+
+    staff_members = FarmerStaff.objects.filter(farmer=farmer_prof).select_related('designation', 'reporting_manager')
+    if active_mgr:
+        staff_members = staff_members.filter(_manager_staff_q(active_mgr)).distinct()
+        managers_list = FarmerStaff.objects.filter(farmer=farmer_prof, id=active_mgr.id, status="0").order_by('name')
+    else:
+        managers_list = FarmerStaff.objects.filter(farmer=farmer_prof, status="0").filter(_manager_role_q()).order_by('name')
 
     # 1. Daily Attendance Data (Selected Month or Current Month)
     month_param = request.GET.get('month')
@@ -9676,10 +10880,11 @@ def manage_employee(request):
         for d in days:
             att = StaffAttendance.objects.filter(staff=staff, date=d['date_obj']).first()
             is_before_joining = bool(staff.date_of_joining and d['date_obj'] < staff.date_of_joining)
-            is_disabled = d["is_future"] or is_suspended or is_before_joining
+            is_disabled = d["is_future"] or is_suspended or is_before_joining or bool(att and att.is_paid)
             if att:
                 attendances.append({
                     "status": att.status,
+                    "is_paid": att.is_paid,
                     "date": d['key'],
                     "is_future": d["is_future"],
                     "is_today": d["is_today"],
@@ -9722,14 +10927,43 @@ def manage_employee(request):
 
     # 2. Current Payroll Run Sheet
     current_month_str = date.today().strftime("%B %Y").upper()
+
+    from_date_param = request.GET.get('from_date') or request.GET.get('payroll_from_date')
+    to_date_param = request.GET.get('to_date') or request.GET.get('payroll_to_date')
+
+    is_custom_payroll_date = False
+    payroll_start_date = None
+    payroll_end_date = None
+
+    if from_date_param and to_date_param:
+        try:
+            payroll_start_date = datetime.strptime(from_date_param, "%Y-%m-%d").date()
+            payroll_end_date = datetime.strptime(to_date_param, "%Y-%m-%d").date()
+            is_custom_payroll_date = True
+        except (ValueError, TypeError):
+            payroll_start_date = None
+            payroll_end_date = None
+
+    if is_custom_payroll_date and payroll_start_date and payroll_end_date:
+        payroll_date_label = f"{payroll_start_date.strftime('%d %b, %Y')} - {payroll_end_date.strftime('%d %b, %Y')}"
+    else:
+        payroll_date_label = "ALL"
+
     payroll_run_sheet = []
 
     for staff in ordered_staff_members:
         is_suspended = (str(staff.status) == "1")
-        last_payroll = StaffPayroll.objects.filter(staff=staff).order_by('-paid_on').first()
 
-        # Only pull unpaid attendances and advances
-        curr_month_att = StaffAttendance.objects.filter(staff=staff, is_paid=False)
+        # Pull unpaid attendances: within custom date range if filtered, else all unpaid
+        curr_month_att = StaffAttendance.objects.filter(
+            staff=staff,
+            is_paid=False,
+        )
+        if is_custom_payroll_date and payroll_start_date and payroll_end_date:
+            curr_month_att = curr_month_att.filter(
+                date__gte=payroll_start_date,
+                date__lte=payroll_end_date
+            )
 
         present_days = curr_month_att.filter(status='P').count()
         half_days = curr_month_att.filter(status='H').count()
@@ -9748,7 +10982,15 @@ def manage_employee(request):
         net_pay = max(0.0, round(gross - total_advance, 2))
 
         # Only lock the button if there is nothing new to pay or if suspended
-        already_paid = is_suspended or (total_worked == 0 and last_payroll and last_payroll.month == current_month_str)
+        if is_custom_payroll_date and payroll_start_date and payroll_end_date:
+            already_paid = total_worked == 0 and StaffAttendance.objects.filter(
+                staff=staff, is_paid=True, status__in=('P', 'H'),
+                date__range=(payroll_start_date, payroll_end_date),
+            ).exists()
+        else:
+            already_paid = total_worked == 0 and StaffAttendance.objects.filter(
+                staff=staff, is_paid=True, status__in=('P', 'H')
+            ).exists()
 
         payroll_run_sheet.append({
             "id": staff.id,
@@ -9756,7 +10998,7 @@ def manage_employee(request):
             "role": staff.role,
             "status": staff.status,
             "is_suspended": is_suspended,
-            "base_rate": round(float(staff.salary), 2) if staff.salary is not None else round(daily_rate, 2),
+            "base_rate": daily_rate,
             "salary_frequency": staff.salary_frequency if staff.salary_frequency else "Daily",
             "present_days": total_worked,
             "absent_days": absent_days,
@@ -9776,7 +11018,7 @@ def manage_employee(request):
     active_advance_staff_count = len(set(a.staff_id for a in pending_advances))
 
     # 4. Historic Payroll
-    historic_payrolls = StaffPayroll.objects.filter(staff__farmer=farmer_prof).order_by('-paid_on')
+    historic_payrolls = StaffPayroll.objects.filter(staff__in=staff_members).select_related('staff').order_by('-paid_on', '-pk')
     grouped_payrolls = defaultdict(list)
     for p in historic_payrolls:
         grouped_payrolls[p.month].append({
@@ -9802,6 +11044,18 @@ def manage_employee(request):
     designations = Designation.objects.filter(is_active=True).order_by('name')
     document_types = DocumentType.objects.filter(is_active=True).order_by('name')
 
+    import re
+    active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first() if farmer_prof else None
+    max_users_str = str(active_sub.package.my_users).lower().strip() if (active_sub and active_sub.package and active_sub.package.my_users) else "unlimited"
+    max_managers = None
+    if max_users_str != "unlimited":
+        match_user = re.search(r'[\d]+', max_users_str)
+        if match_user:
+            max_managers = int(match_user.group())
+
+    active_managers_count = staff_members.filter(is_role_manager=True, status="0").count()
+    manager_limit_reached = bool(max_managers is not None and active_managers_count >= max_managers)
+
     active_tab = request.GET.get('tab', 'users')
     if active_tab not in ['users', 'daily_attendance', 'paycheck_payroll', 'employee_advance']:
         active_tab = 'users'
@@ -9817,6 +11071,7 @@ def manage_employee(request):
         "total_advance_pending": round(total_advance_pending, 2),
         "total_advance_recovered": round(total_advance_recovered, 2),
         "active_advance_staff_count": active_advance_staff_count,
+        "historic_payrolls": historic_payrolls,
         "payroll_data": payroll_data,
         "historic_payrolls_count": historic_payrolls_count,
         "current_month_str": current_month_str,
@@ -9837,16 +11092,27 @@ def manage_employee(request):
         "designations": designations,
         "document_types": document_types,
         "staff_roles": staff_roles,
+        "managers_list": managers_list,
+        "is_acting_as_manager": bool(active_mgr),
+        "active_manager": active_mgr,
+        "max_managers": max_managers,
+        "active_managers_count": active_managers_count,
+        "manager_limit_reached": manager_limit_reached,
+        "payroll_from_date": payroll_start_date.strftime("%Y-%m-%d") if payroll_start_date else "",
+        "payroll_to_date": payroll_end_date.strftime("%Y-%m-%d") if payroll_end_date else "",
+        "payroll_date_label": payroll_date_label,
+        "is_custom_payroll_date": is_custom_payroll_date,
     })
 
 from django.views.decorators.csrf import csrf_exempt
 
 @csrf_exempt
+@transaction.atomic
 def update_attendance(request):
     from datetime import date, datetime
     from apps.farmer.models import FarmerStaff, StaffAttendance
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         emp_id = request.POST.get('employee_id')
@@ -9858,7 +11124,7 @@ def update_attendance(request):
                 if parsed_date > date.today():
                     return JsonResponse({"success": False, "error": "Cannot mark attendance for future dates."})
 
-                staff = FarmerStaff.objects.get(id=emp_id, farmer=farmer_prof)
+                staff = FarmerStaff.objects.select_for_update().get(id=emp_id, farmer=farmer_prof)
                 if str(staff.status) == "1":
                     return JsonResponse({"success": False, "error": "Cannot mark attendance for suspended/locked staff."})
 
@@ -9868,6 +11134,8 @@ def update_attendance(request):
                         "error": f"Cannot mark attendance before joining date ({staff.date_of_joining.strftime('%d-%m-%Y')})."
                     })
 
+                if StaffAttendance.objects.filter(staff=staff, date=att_date, is_paid=True).exists():
+                    return JsonResponse({"success": False, "error": "Attendance is locked after payment."})
                 if status == "-":
                     StaffAttendance.objects.filter(staff=staff, date=att_date).delete()
                 else:
@@ -9888,12 +11156,13 @@ def update_attendance(request):
     return JsonResponse({"success": False})
 
 @csrf_exempt
+@transaction.atomic
 def bulk_update_attendance(request):
     from datetime import date, datetime
     from apps.farmer.models import FarmerStaff, StaffAttendance
     import json
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if request.method == "POST" and farmer_prof:
         att_date = request.POST.get('date')
         status = request.POST.get('status', 'P')
@@ -9907,7 +11176,7 @@ def bulk_update_attendance(request):
             if parsed_date > date.today():
                 return JsonResponse({"success": False, "error": "Cannot mark attendance for future dates."})
 
-            active_staff = FarmerStaff.objects.filter(farmer=farmer_prof, status="0")
+            active_staff = FarmerStaff.objects.select_for_update().filter(farmer=farmer_prof, status="0")
             if staff_ids_json:
                 try:
                     s_ids = json.loads(staff_ids_json)
@@ -9918,7 +11187,11 @@ def bulk_update_attendance(request):
 
             count = 0
             skipped_joining = 0
+            skipped_paid = 0
             for staff in active_staff:
+                if StaffAttendance.objects.filter(staff=staff, date=att_date, is_paid=True).exists():
+                    skipped_paid += 1
+                    continue
                 if staff.date_of_joining and parsed_date < staff.date_of_joining:
                     skipped_joining += 1
                     continue
@@ -9935,6 +11208,8 @@ def bulk_update_attendance(request):
 
             log_action(request, "Bulk Attendance Updated", f"Bulk attendance for {count} staff on {att_date} set to '{status}'.", icon_class="ri-calendar-check-line", bg_color="success")
             msg = f"Bulk attendance updated for {count} staff."
+            if skipped_paid:
+                msg += f" Skipped {skipped_paid} paid attendance record(s)."
             if skipped_joining > 0:
                 msg += f" (Skipped {skipped_joining} staff before their joining date)"
             return JsonResponse({"success": True, "count": count, "date": att_date, "status": status, "skipped_joining": skipped_joining, "message": msg})
@@ -9947,12 +11222,13 @@ def bulk_update_attendance(request):
 def add_advance(request):
     from apps.farmer.models import FarmerStaff, StaffAdvance
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         emp_id = request.POST.get('employee_id')
         raw_amount = request.POST.get('amount')
         method = request.POST.get('method')
+        date_str = request.POST.get('date')
         if emp_id and farmer_prof:
             try:
                 staff = FarmerStaff.objects.get(id=emp_id, farmer=farmer_prof)
@@ -9969,11 +11245,26 @@ def add_advance(request):
 
                 amount = min(99999.0, max(0.0, amount_val))
 
-                StaffAdvance.objects.create(
+                desc = request.POST.get('description') or request.POST.get('notes') or ''
+                doc_file = request.FILES.get('document_file') or request.FILES.get('bill') or request.FILES.get('attachment')
+                if doc_file and doc_file.size > 10 * 1024 * 1024:
+                    return JsonResponse({"success": False, "error": "Attachment file size must be under 10MB."})
+
+                adv = StaffAdvance.objects.create(
                     staff=staff,
                     amount=amount,
-                    payment_method=method
+                    payment_method=method or "Bank Transfer Wire",
+                    description=desc.strip() if desc else None,
+                    document_file=doc_file if doc_file else None,
                 )
+                if date_str:
+                    try:
+                        from datetime import datetime
+                        parsed_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+                        StaffAdvance.objects.filter(id=adv.id).update(date=parsed_date)
+                    except (ValueError, TypeError):
+                        pass
+
                 log_action(request, "Staff Advance Issued", f"Advance payment of ₹{amount} issued to '{staff.name}'.", icon_class="ri-hand-coin-line", bg_color="warning")
                 return JsonResponse({"success": True})
             except Exception as e:
@@ -9984,7 +11275,7 @@ def add_advance(request):
 def delete_advance(request):
     from apps.farmer.models import StaffAdvance
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if request.method == "POST":
         advance_id = request.POST.get('advance_id')
         if advance_id and farmer_prof:
@@ -10004,25 +11295,86 @@ def delete_advance(request):
     return JsonResponse({"success": False, "error": "Invalid request."})
 
 @csrf_exempt
+def edit_advance(request):
+    from apps.farmer.models import StaffAdvance
+    from datetime import datetime
+
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
+    if request.method == "POST":
+        advance_id = request.POST.get('advance_id')
+        raw_amount = request.POST.get('amount')
+        method = request.POST.get('method')
+        date_str = request.POST.get('date')
+
+        if advance_id and farmer_prof:
+            try:
+                adv = StaffAdvance.objects.get(id=advance_id, staff__farmer=farmer_prof)
+                if adv.is_paid:
+                    return JsonResponse({"success": False, "error": "Cannot edit an advance that has already been settled via payout."})
+
+                try:
+                    amount_val = float(raw_amount or 0)
+                except (ValueError, TypeError):
+                    return JsonResponse({"success": False, "error": "Invalid advance amount."})
+
+                if amount_val <= 0:
+                    return JsonResponse({"success": False, "error": "Advance amount must be greater than 0."})
+
+                if amount_val > 99999:
+                    return JsonResponse({"success": False, "error": "Maximum advance amount allowed is ₹99,999."})
+
+                adv.amount = min(99999.0, max(0.0, amount_val))
+                if method:
+                    adv.payment_method = method
+                if date_str:
+                    try:
+                        parsed_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+                        adv.date = parsed_date
+                        StaffAdvance.objects.filter(id=adv.id).update(date=parsed_date)
+                    except (ValueError, TypeError):
+                        pass
+
+                desc = request.POST.get('description')
+                if desc is not None:
+                    adv.description = desc.strip() or None
+
+                doc_file = request.FILES.get('document_file') or request.FILES.get('bill') or request.FILES.get('attachment')
+                if doc_file:
+                    if doc_file.size > 10 * 1024 * 1024:
+                        return JsonResponse({"success": False, "error": "Attachment file size must be under 10MB."})
+                    adv.document_file = doc_file
+                elif request.POST.get('clear_document') == 'true':
+                    adv.document_file = None
+
+                adv.save()
+                log_action(request, "Staff Advance Updated", f"Advance payment of ₹{adv.amount} for '{adv.staff.name}' was updated.", icon_class="ri-edit-line", bg_color="info")
+                return JsonResponse({"success": True})
+            except StaffAdvance.DoesNotExist:
+                return JsonResponse({"success": False, "error": "Advance record not found."})
+            except Exception as e:
+                return JsonResponse({"success": False, "error": str(e)})
+    return JsonResponse({"success": False, "error": "Invalid request."})
+
+@csrf_exempt
 def execute_paycheck(request):
     from apps.farmer.models import FarmerStaff, StaffPayroll
+    from datetime import datetime
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         emp_id = request.POST.get('employee_id')
-        raw_advance = request.POST.get('advance')
         raw_incentive = request.POST.get('incentive')
         method = request.POST.get('method')
-        raw_net_pay = request.POST.get('net_pay')
-        gross = request.POST.get('gross')
-        present = request.POST.get('present')
-        month_str = date.today().strftime("%B %Y").upper()
-
+        from_date_param = request.POST.get('from_date')
+        to_date_param = request.POST.get('to_date')
         try:
-            advance = min(99999.0, max(0.0, float(raw_advance or 0)))
-        except (ValueError, TypeError):
-            advance = 0.0
+            payment_date = date.fromisoformat(request.POST.get('payment_date', date.today().isoformat()))
+        except ValueError:
+            return JsonResponse({"success": False, "error": "Choose a valid payment date."})
+        if not method:
+            return JsonResponse({"success": False, "error": "Choose a payment type."})
+        month_str = payment_date.strftime("%B %Y").upper()
 
         try:
             incentive = min(99999.0, max(0.0, float(raw_incentive or 0)))
@@ -10030,72 +11382,61 @@ def execute_paycheck(request):
             incentive = 0.0
 
         try:
-            net_pay = min(99999999.0, max(0.0, float(raw_net_pay or 0)))
+            if from_date_param and to_date_param:
+                start = datetime.strptime(from_date_param, "%Y-%m-%d").date()
+                end = datetime.strptime(to_date_param, "%Y-%m-%d").date()
+            else:
+                start = None
+                end = None
         except (ValueError, TypeError):
-            net_pay = 0.0
+            return JsonResponse({"success": False, "error": "Invalid payroll date range."})
 
         if emp_id and farmer_prof:
             try:
-                staff = FarmerStaff.objects.get(id=emp_id, farmer=farmer_prof)
-                if str(staff.status) == "1":
-                    return JsonResponse({"success": False, "error": "Cannot execute paycheck for suspended/locked staff."})
+                with transaction.atomic():
+                    staff = FarmerStaff.objects.select_for_update().get(id=emp_id, farmer=farmer_prof)
+                    if str(staff.status) == "1":
+                        return JsonResponse({"success": False, "error": "Cannot execute paycheck for suspended/locked staff."})
 
-                StaffPayroll.objects.create(
-                    staff=staff,
-                    month=month_str,
-                    base_rate=staff.base_daily_rate,
-                    present_days=float(present or 0),
-                    advance_deduction=advance,
-                    incentives=incentive,
-                    net_pay=net_pay,
-                    payment_method=method
-                )
+                    from apps.farmer.models import StaffAdvance, StaffAttendance
 
-                from apps.farmer.models import StaffAdvance, StaffAttendance
-                StaffAttendance.objects.filter(staff=staff, is_paid=False).update(is_paid=True)
-
-                unpaid_advances = StaffAdvance.objects.filter(staff=staff, is_paid=False)
-                total_unpaid = round(float(sum(a.amount for a in unpaid_advances)), 2)
-
-                if advance > 0:
-                    if total_unpaid == 0:
-                        # Advance was entered directly in the payment run sheet / modal
-                        StaffAdvance.objects.create(
-                            staff=staff,
-                            amount=advance,
-                            payment_method=method or "Bank Transfer Wire",
-                            is_paid=True
-                        )
-                    elif advance > total_unpaid:
-                        unpaid_advances.update(is_paid=True)
-                        diff = round(advance - total_unpaid, 2)
-                        StaffAdvance.objects.create(
-                            staff=staff,
-                            amount=diff,
-                            payment_method=method or "Bank Transfer Wire",
-                            is_paid=True
-                        )
+                    if start and end:
+                        attendance = StaffAttendance.objects.select_for_update().filter(staff=staff, is_paid=False, date__range=(start, end))
                     else:
-                        rem = advance
-                        for adv in unpaid_advances.order_by('date', 'id'):
-                            adv_amt = float(adv.amount or 0)
-                            if rem >= adv_amt:
-                                adv.is_paid = True
-                                adv.save()
-                                rem -= adv_amt
-                            elif rem > 0:
-                                adv.amount = round(adv_amt - rem, 2)
-                                adv.save()
-                                StaffAdvance.objects.create(
-                                    staff=staff,
-                                    amount=rem,
-                                    payment_method=adv.payment_method,
-                                    is_paid=True
-                                )
-                                rem = 0
-                                break
+                        attendance = StaffAttendance.objects.select_for_update().filter(staff=staff, is_paid=False)
 
-                log_action(request, "Paycheck Executed", f"Payroll of ₹{net_pay} processed for '{staff.name}'.", icon_class="ri-bank-card-line", bg_color="success")
+                    records = list(attendance.values_list('pk', 'status', 'date'))
+                    present = sum(1 if status == 'P' else 0.5 for _, status, _ in records if status in ('P', 'H'))
+                    if not present:
+                        return JsonResponse({"success": False, "error": "No attendance available for payment in the selected period." if (start and end) else "No attendance available for payment."})
+
+                    # Settle all unpaid advances previously added for this staff
+                    unpaid_advances = StaffAdvance.objects.filter(staff=staff, is_paid=False)
+                    total_advance = round(float(sum(a.amount for a in unpaid_advances)), 2)
+                    gross = round(float(staff.base_daily_rate or 0) * present, 2)
+                    net_pay = max(0, round(gross - total_advance + incentive, 2))
+                    unpaid_advances.update(is_paid=True)
+
+                    all_dates = [d for _, _, d in records if d]
+                    p_start = start or (min(all_dates) if all_dates else payment_date)
+                    p_end = end or (max(all_dates) if all_dates else payment_date)
+
+                    StaffPayroll.objects.create(
+                        staff=staff,
+                        month=month_str,
+                        paid_on=payment_date,
+                        period_start=p_start,
+                        period_end=p_end,
+                        base_rate=staff.base_daily_rate,
+                        present_days=float(present or 0),
+                        advance_deduction=total_advance,
+                        incentives=incentive,
+                        net_pay=net_pay,
+                        payment_method=method
+                    )
+
+                    attendance.filter(pk__in=[pk for pk, _, _ in records]).update(is_paid=True)
+                log_action(request, "Pay Executed", f"Pay of ₹{net_pay} processed for '{staff.name}'.", icon_class="ri-bank-card-line", bg_color="success")
                 return JsonResponse({"success": True})
             except Exception as e:
                 return JsonResponse({"success": False, "error": str(e)})
@@ -10105,7 +11446,7 @@ def execute_paycheck(request):
 def update_employee_rate(request):
     from apps.farmer.models import FarmerStaff
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     if request.method == "POST":
         emp_id = request.POST.get('employee_id')
@@ -10141,7 +11482,7 @@ def update_employee_rate(request):
 def get_staff_payment_history(request):
     from apps.farmer.models import FarmerStaff, StaffAdvance, StaffPayroll
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if not farmer_prof:
         return JsonResponse({"success": False, "error": "Unauthorized farmer profile."})
 
@@ -10154,8 +11495,12 @@ def get_staff_payment_history(request):
     except FarmerStaff.DoesNotExist:
         return JsonResponse({"success": False, "error": "Staff member not found."})
 
+    from apps.farmer.models import StaffAttendance
     advances_qs = StaffAdvance.objects.filter(staff=staff).order_by('-date', '-id')
     payrolls_qs = StaffPayroll.objects.filter(staff=staff).order_by('-paid_on', '-id')
+    pending_att_qs = StaffAttendance.objects.filter(
+        staff=staff, is_paid=False, status__in=['P', 'H']
+    ).order_by('-date')
 
     total_advance = sum(float(a.amount or 0) for a in advances_qs)
     pending_advance = sum(float(a.amount or 0) for a in advances_qs if not a.is_paid)
@@ -10164,6 +11509,21 @@ def get_staff_payment_history(request):
     total_disbursed = sum(float(p.net_pay or 0) for p in payrolls_qs)
     total_incentives = sum(float(p.incentives or 0) for p in payrolls_qs)
     total_advance_deducted = sum(float(p.advance_deduction or 0) for p in payrolls_qs)
+
+    daily_rate = float(staff.base_daily_rate or 0)
+    pending_att_list = []
+    total_pending_payout = 0.0
+    for att in pending_att_qs:
+        days_value = 1.0 if att.status == 'P' else 0.5  # Half day for 'H'
+        earned = round(daily_rate * days_value, 2)
+        total_pending_payout += earned
+        pending_att_list.append({
+            "date": att.date.strftime("%d %b, %Y"),
+            "status": att.status,
+            "days_value": days_value,
+            "earned": earned,
+        })
+    total_pending_payout = round(total_pending_payout, 2)
 
     advances_data = []
     for a in advances_qs:
@@ -10215,10 +11575,13 @@ def get_staff_payment_history(request):
             "total_incentives": round(total_incentives, 2),
             "total_advance_deducted": round(total_advance_deducted, 2),
             "advance_count": advances_qs.count(),
-            "payroll_count": payrolls_qs.count()
+            "payroll_count": payrolls_qs.count(),
+            "pending_payout_amount": total_pending_payout,
+            "pending_payout_count": len(pending_att_list),
         },
         "advances": advances_data,
-        "payrolls": payrolls_data
+        "payrolls": payrolls_data,
+        "pending_payouts": pending_att_list
     })
 
 
@@ -10228,10 +11591,24 @@ def manage_users(request):
         {"name": "Farms", "icon": "ri-plant-line", "active": False},
     ]
     from apps.farmer.models import FarmerStaff
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
+
+    # Auto-enforce package limits (including user managers on downgrade)
+    if farmer_prof:
+        active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
+        if active_sub and active_sub.package:
+            from apps.superadmin.subscription_utils import apply_package_farm_crop_limits
+            apply_package_farm_crop_limits(farmer_prof, active_sub.package)
+
     from apps.farmer.access import available_manager_permissions
     permissions = available_manager_permissions(farmer_prof)
-    staff_members = FarmerStaff.objects.filter(farmer=farmer_prof)
+    staff_members = FarmerStaff.objects.filter(farmer=farmer_prof).select_related('designation', 'reporting_manager')
+    if active_mgr:
+        staff_members = staff_members.filter(_manager_staff_q(active_mgr)).distinct()
+        managers_list = FarmerStaff.objects.filter(farmer=farmer_prof, id=active_mgr.id, status="0").order_by('name')
+    else:
+        managers_list = FarmerStaff.objects.filter(farmer=farmer_prof, status="0").filter(_manager_role_q()).order_by('name')
     total_staff = staff_members.count()
     active_staff = staff_members.filter(status="0").count()
     suspended_staff = staff_members.filter(status="1").count()
@@ -10241,6 +11618,18 @@ def manage_users(request):
     designations = Designation.objects.filter(is_active=True).order_by('name')
     document_types = DocumentType.objects.filter(is_active=True).order_by('name')
 
+    import re
+    active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first() if farmer_prof else None
+    max_users_str = str(active_sub.package.my_users).lower().strip() if (active_sub and active_sub.package and active_sub.package.my_users) else "unlimited"
+    max_managers = None
+    if max_users_str != "unlimited":
+        match_user = re.search(r'[\d]+', max_users_str)
+        if match_user:
+            max_managers = int(match_user.group())
+
+    active_managers_count = staff_members.filter(is_role_manager=True, status="0").count()
+    manager_limit_reached = bool(max_managers is not None and active_managers_count >= max_managers)
+
     return render(request, "farmer/manage_users.html",{
         "eco_modules": eco_modules,
         "permissions": permissions,
@@ -10249,8 +11638,15 @@ def manage_users(request):
         "active_staff": active_staff,
         "suspended_staff": suspended_staff,
         "admins_staff": admins_staff,
+        "max_managers": max_managers,
+        "max_users_str": max_users_str,
+        "active_managers_count": active_managers_count,
+        "manager_limit_reached": manager_limit_reached,
         "designations": designations,
         "document_types": document_types,
+        "managers_list": managers_list,
+        "is_acting_as_manager": bool(active_mgr),
+        "active_manager": active_mgr,
     })
 
 @csrf_exempt
@@ -10265,26 +11661,41 @@ def add_staff_api(request):
 
     if request.method == "POST":
         try:
-            farmer_prof = get_farmer_profile(request.user)
+            farmer_prof = get_farmer_profile(request)
+            active_mgr = get_active_manager_staff(request)
 
             status = request.POST.get('status', '0')
             is_manager = request.POST.get('is_manager') == 'true'
+            if active_mgr:
+                is_manager = False
             role = "Manager" if is_manager else "Employee"
+
+            active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first() if farmer_prof else None
+            if not active_sub or not active_sub.package:
+                return JsonResponse({
+                    'success': False,
+                    'limit_reached': True,
+                    'error': 'No active subscription found. Please subscribe to a package first.',
+                    'redirect_url': '/farmer/profile/?tab=subscription'
+                })
 
             # Check User Manager limit ONLY if adding a Manager. Regular Employees/Workers are Unlimited!
             if is_manager:
-                active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
-                if not active_sub or not active_sub.package:
-                    return JsonResponse({'success': False, 'error': 'No active subscription found. Please subscribe to a package first.'})
-
-                max_users_str = str(active_sub.package.my_users).lower() if active_sub.package.my_users else "unlimited"
+                max_users_str = str(active_sub.package.my_users).lower().strip() if active_sub.package.my_users else "unlimited"
                 if max_users_str != "unlimited":
                     match_user = re.search(r'[\d]+', max_users_str)
                     if match_user:
                         max_managers = int(match_user.group())
-                        current_manager_count = FarmerStaff.objects.filter(farmer=farmer_prof, is_role_manager=True).count()
+                        current_manager_count = FarmerStaff.objects.filter(farmer=farmer_prof, is_role_manager=True, status="0").count()
                         if current_manager_count >= max_managers:
-                            return JsonResponse({'success': False, 'error': f'Cannot add Manager. Your package allows a maximum of {max_managers} User Managers.'})
+                            return JsonResponse({
+                                'success': False,
+                                'limit_reached': True,
+                                'max_managers': max_managers,
+                                'current_managers': current_manager_count,
+                                'error': f'Manager limit reached. Your {active_sub.package.name} allows a maximum of {max_managers} User Manager(s). Please upgrade your subscription plan.',
+                                'redirect_url': '/farmer/profile/?tab=subscription'
+                            })
 
             name = (request.POST.get('name') or '').strip()
             mobile = (request.POST.get('mobile') or '').strip()
@@ -10363,9 +11774,9 @@ def add_staff_api(request):
                     user_obj = existing_identity.user if existing_identity else User.objects.filter(username=username).first()
                     if not user_obj:
                         if password:
-                            user_obj = User.objects.create_user(username=username, password=password)
+                            user_obj = User.objects.create_user(username=username, password=password, first_name=name)
                         else:
-                            user_obj = User.objects.create_user(username=username)
+                            user_obj = User.objects.create_user(username=username, first_name=name)
                             user_obj.set_unusable_password()
                             user_obj.save()
 
@@ -10373,8 +11784,24 @@ def add_staff_api(request):
                             user_obj.profile.mobile_number = mobile
                             user_obj.profile.role = 'staff'
                             user_obj.profile.save()
+                    elif name and not user_obj.first_name:
+                        user_obj.first_name = name
+                        user_obj.save(update_fields=['first_name'])
 
             staff_user = user_obj
+
+            reporting_manager = None
+            if not is_manager:
+                if active_mgr:
+                    reporting_manager = active_mgr if str(active_mgr.status) == "0" else None
+                else:
+                    raw_mgr_id = (request.POST.get('reporting_manager') or '').strip().lower()
+                    if raw_mgr_id in ['none', 'null', '', '0']:
+                        reporting_manager = None
+                    elif raw_mgr_id.isdigit():
+                        reporting_manager = FarmerStaff.objects.filter(
+                            id=int(raw_mgr_id), farmer=farmer_prof, status="0"
+                        ).filter(_manager_role_q()).first()
 
             staff = FarmerStaff.objects.create(
                 user=staff_user,
@@ -10389,6 +11816,7 @@ def add_staff_api(request):
                 profile_image=profile_image,
                 status=status,
                 is_role_manager=is_manager,
+                reporting_manager=reporting_manager,
                 role=role,
                 permissions=assigned_permissions,
                 salary_frequency=salary_frequency,
@@ -10414,9 +11842,15 @@ def update_staff_api(request):
 
     if request.method == "POST":
         try:
-            farmer_prof = get_farmer_profile(request.user)
+            farmer_prof = get_farmer_profile(request)
+            active_mgr = get_active_manager_staff(request)
             staff_id = request.POST.get('staff_id')
-            staff = FarmerStaff.objects.get(id=staff_id, farmer=farmer_prof)
+            staff_qs = FarmerStaff.objects.filter(id=staff_id, farmer=farmer_prof)
+            if active_mgr:
+                staff_qs = staff_qs.filter(_manager_staff_q(active_mgr)).distinct()
+            staff = staff_qs.first()
+            if not staff:
+                return JsonResponse({'success': False, 'error': 'Staff member not found or access denied.'}, status=403 if active_mgr else 404)
 
             new_name = (request.POST.get('name') or '').strip()
             new_mobile = (request.POST.get('mobile') or '').strip()
@@ -10434,6 +11868,9 @@ def update_staff_api(request):
 
             if new_name:
                 staff.name = new_name
+                if staff.user:
+                    staff.user.first_name = new_name
+                    staff.user.save(update_fields=['first_name'])
 
 
             dob = request.POST.get('dob')
@@ -10464,25 +11901,67 @@ def update_staff_api(request):
                 staff.profile_image = None
 
 
-            staff.status = request.POST.get('status', '0')
+            new_status = request.POST.get('status', '0')
+            was_manager = bool(staff.is_role_manager)
             is_manager = request.POST.get('is_manager') == 'true'
+            if active_mgr:
+                is_manager = True if staff.id == active_mgr.id else False
 
-            # Check User Manager limit if promoting an employee to Manager
-            if is_manager and not staff.is_role_manager:
-                active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first()
-                if active_sub and active_sub.package:
-                    max_users_str = str(active_sub.package.my_users).lower() if active_sub.package.my_users else "unlimited"
-                    if max_users_str != "unlimited":
-                        import re
-                        match_user = re.search(r'[\d]+', max_users_str)
-                        if match_user:
-                            max_managers = int(match_user.group())
-                            current_manager_count = FarmerStaff.objects.filter(farmer=farmer_prof, is_role_manager=True).exclude(id=staff.id).count()
-                            if current_manager_count >= max_managers:
-                                return JsonResponse({'success': False, 'error': f'Cannot promote to Manager. Your package allows a maximum of {max_managers} User Managers.'})
+            # Check User Manager limit:
+            # Cannot activate or assign a manager if manager limit is reached
+            if is_manager and new_status == '0':
+                active_sub = farmer_prof.subscriptions.filter(subscription_status='active').order_by('-id').first() if farmer_prof else None
+                if not active_sub or not active_sub.package:
+                    return JsonResponse({
+                        'success': False,
+                        'limit_reached': True,
+                        'error': 'No active subscription found. Please subscribe to a package first.',
+                        'redirect_url': '/farmer/profile/?tab=subscription'
+                    })
+                max_users_str = str(active_sub.package.my_users).lower().strip() if active_sub.package.my_users else "unlimited"
+                if max_users_str != "unlimited":
+                    import re
+                    match_user = re.search(r'[\d]+', max_users_str)
+                    if match_user:
+                        max_managers = int(match_user.group())
+                        is_already_active_mgr = bool(was_manager and staff.status == "0")
+                        if not is_already_active_mgr:
+                            other_active_managers = FarmerStaff.objects.filter(
+                                farmer=farmer_prof, is_role_manager=True, status="0"
+                            ).exclude(id=staff.id).count()
+                            if other_active_managers >= max_managers:
+                                return JsonResponse({
+                                    'success': False,
+                                    'limit_reached': True,
+                                    'max_managers': max_managers,
+                                    'current_managers': other_active_managers,
+                                    'error': f'Manager limit reached. Your {active_sub.package.name} allows a maximum of {max_managers} User Manager(s). You already have {other_active_managers} active manager(s). Please upgrade your subscription plan to add or activate more managers.',
+                                    'redirect_url': '/farmer/profile/?tab=subscription'
+                                })
 
+            staff.status = new_status
             staff.is_role_manager = is_manager
             staff.role = "Manager" if is_manager else "Employee"
+            if staff.status == "0" and "[DOWNGRADE_INACTIVE]" in str(staff.address or ""):
+                staff.address = str(staff.address or "").replace("[DOWNGRADE_INACTIVE]", "").strip()
+
+            if is_manager:
+                staff.reporting_manager = None
+            else:
+                if was_manager:
+                    FarmerStaff.objects.filter(farmer=farmer_prof, reporting_manager=staff).update(reporting_manager=None)
+                if active_mgr:
+                    staff.reporting_manager = active_mgr if str(active_mgr.status) == "0" else None
+                else:
+                    raw_mgr_id = (request.POST.get('reporting_manager') or '').strip().lower()
+                    if raw_mgr_id in ['none', 'null', '', '0']:
+                        staff.reporting_manager = None
+                    elif raw_mgr_id.isdigit() and int(raw_mgr_id) != staff.id:
+                        staff.reporting_manager = FarmerStaff.objects.filter(
+                            id=int(raw_mgr_id), farmer=farmer_prof, status="0"
+                        ).filter(_manager_role_q()).first()
+                    else:
+                        staff.reporting_manager = None
 
             salary_frequency = request.POST.get('salary_frequency')
             salary = request.POST.get('salary')
@@ -10560,17 +12039,70 @@ def update_staff_api(request):
             return JsonResponse({'success': False, 'error': str(e)})
     return JsonResponse({'success': False, 'error': 'Invalid request'})
 
+@transaction.atomic
+def update_employee_status(request):
+    from apps.farmer.models import FarmerStaff
+    from apps.farmer.workspaces import resolve_workspace
+    from apps.superadmin.subscription_utils import parse_package_limits
+
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'Method not allowed.'}, status=405)
+    farmer, manager = resolve_workspace(request)
+    if not farmer:
+        return JsonResponse({'success': False, 'error': 'Select an active workspace.'}, status=403)
+    staff_id = request.POST.get('staff_id', '')
+    status = request.POST.get('status')
+    if not staff_id.isdecimal() or status not in ('0', '1'):
+        return JsonResponse({'success': False, 'error': 'Select a staff member and a valid status.'}, status=400)
+
+    # Serialize activations within the same subscription workspace.
+    Profile.objects.select_for_update().get(pk=farmer.pk)
+    staff_qs = FarmerStaff.objects.select_for_update().filter(pk=staff_id, farmer=farmer)
+    if manager:
+        staff_qs = staff_qs.filter(reporting_manager=manager).exclude(_manager_role_q())
+    staff = staff_qs.first()
+    if not staff:
+        return JsonResponse({'success': False, 'error': 'Staff member not found or access denied.'}, status=404)
+
+    if staff.status != status:
+        if status == '0' and (staff.is_role_manager or (staff.role or '').lower() == 'manager'):
+            subscription = farmer.subscriptions.filter(subscription_status='active').select_related('package').order_by('-id').first()
+            if not subscription or not subscription.package:
+                return JsonResponse({'success': False, 'error': 'An active subscription is required to activate a manager.'}, status=409)
+            limit = parse_package_limits(subscription.package)['max_users']
+            active_managers = FarmerStaff.objects.filter(farmer=farmer, status='0').filter(_manager_role_q()).count()
+            if limit is not None and active_managers >= limit:
+                return JsonResponse({'success': False, 'error': 'Your subscription has reached its active manager limit.'}, status=409)
+
+        staff.status = status
+        fields = ['status']
+        if status == '0' and '[DOWNGRADE_INACTIVE]' in (staff.address or ''):
+            staff.address = staff.address.replace('[DOWNGRADE_INACTIVE]', '').strip()
+            fields.append('address')
+        staff.save(update_fields=fields)
+        action = 'Activated' if status == '0' else 'Deactivated'
+        log_action(request, f'Staff {action}', f'{staff.name} was {action.lower()}.', icon_class='ri-user-settings-line', bg_color='info')
+
+    return JsonResponse({'success': True, 'status': 'Active' if status == '0' else 'Inactive'})
+
+
 @csrf_exempt
 def delete_staff_api(request):
     from django.http import JsonResponse
     from apps.farmer.models import FarmerStaff
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     if request.method == "POST":
         try:
             staff_id = request.POST.get('staff_id')
-            staff = FarmerStaff.objects.get(id=staff_id, farmer=farmer_prof)
+            staff_qs = FarmerStaff.objects.filter(id=staff_id, farmer=farmer_prof)
+            if active_mgr:
+                staff_qs = staff_qs.filter(reporting_manager=active_mgr).exclude(_manager_role_q())
+            staff = staff_qs.first()
+            if not staff:
+                return JsonResponse({'success': False, 'error': 'Staff member not found or access denied.'}, status=403 if active_mgr else 404)
             staff_name = staff.name
             staff.delete()
             log_action(request, "Staff/Manager Account Deleted", f"Staff/Manager '{staff_name}' was deleted.", icon_class="ri-user-shared-line", bg_color="danger")
@@ -10588,7 +12120,7 @@ def check_staff_mobile(request):
     staff_id = request.GET.get('staff_id')
     if not mobile or len(mobile) < 7:
         return JsonResponse({'is_taken': False})
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
     from apps.superadmin.phone_utils import check_farm_staff_mobile
     is_taken, err_msg = check_farm_staff_mobile(farmer_prof, mobile, exclude_staff_id=staff_id)
     return JsonResponse({'is_taken': is_taken, 'error': err_msg if is_taken else ''})
@@ -10598,13 +12130,17 @@ def check_staff_mobile(request):
 def quick_add_designation(request):
     from django.http import JsonResponse
     from apps.superadmin.models import Designation
+    from apps.superadmin.master_utils import normalize_master_name, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         description = request.POST.get('description', '').strip()
         if not name:
             return JsonResponse({'success': False, 'error': 'Designation name is required.'})
 
         desig = Designation.objects.filter(name__iexact=name).first()
+        if desig and desig.is_active:
+            return duplicate_master_response('Designation', desig)
+
         if not desig:
             desig = Designation.objects.create(name=name, description=description, is_active=True)
         elif not desig.is_active:
@@ -10623,13 +12159,17 @@ def quick_add_designation(request):
 def quick_add_staff_document_type(request):
     from django.http import JsonResponse
     from apps.superadmin.models import DocumentType
+    from apps.superadmin.master_utils import normalize_master_name, duplicate_master_response
     if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
+        name = normalize_master_name(request.POST.get('name', ''))
         description = request.POST.get('description', '').strip()
         if not name:
             return JsonResponse({'success': False, 'error': 'Document type name is required.'})
 
         dt = DocumentType.objects.filter(name__iexact=name).first()
+        if dt and dt.is_active:
+            return duplicate_master_response('Document Type', dt)
+
         if not dt:
             dt = DocumentType.objects.create(name=name, description=description, is_active=True)
         elif not dt.is_active:
@@ -10978,44 +12518,57 @@ def manage_market(request):
         "designations": Designation.objects.filter(is_active=True).order_by('name'),
         "work_types": ManPowerWorkType.objects.filter(is_active=True).order_by('name'),
         "wage_units": ExpenseUnit.objects.filter(is_active=True).order_by('name'),
-        "states": State.objects.filter(country__sort_name='IN').order_by('name') if State.objects.filter(country__sort_name='IN').exists() else State.objects.all().order_by('name'),
+        "states": State.objects.filter(country__name__iexact='India').order_by('name') if State.objects.filter(country__name__iexact='India').exists() else State.objects.all().order_by('name'),
     })
 
 
 def quick_add_service_class(request):
     from django.http import JsonResponse
     from apps.superadmin.models import LocationCategory
+    from apps.superadmin.master_utils import normalize_master_name, get_or_reactivate_master, duplicate_master_response
 
     if request.method == "POST":
-        name = request.POST.get("name", "").strip()
+        name = normalize_master_name(request.POST.get("name", ""))
         if not name:
             return JsonResponse({"success": False, "error": "Service Class name cannot be empty."})
         obj, created = get_or_reactivate_master(LocationCategory,
             name=name,
             defaults={"description": f"Auto-created service class: {name}", "is_active": True}
         )
+        if not created:
+            return duplicate_master_response("Service Class", obj)
         return JsonResponse({"success": True, "id": obj.id, "name": obj.name})
     return JsonResponse({"success": False, "error": "Invalid request."})
 
 def quick_delete_service_class(request):
     from django.http import JsonResponse
+    from apps.farmer.deletion_rules import master_item_delete_block_reason
     from apps.superadmin.models import LocationCategory
 
     if request.method == "POST":
         item_id = request.POST.get("item_id")
         name = request.POST.get("name", "").strip()
+        obj = None
         if item_id:
-            LocationCategory.objects.filter(id=item_id).delete()
-            return JsonResponse({"success": True, "id": item_id})
+            obj = LocationCategory.objects.filter(id=item_id).first()
         elif name:
-            LocationCategory.objects.filter(name__iexact=name).delete()
-            return JsonResponse({"success": True, "name": name})
+            obj = LocationCategory.objects.filter(name__iexact=name).first()
+        if not obj:
+            return JsonResponse({"success": False, "error": "Location type not found."})
+
+        block_reason = master_item_delete_block_reason("service_class", obj, obj.name)
+        if block_reason:
+            return JsonResponse({"success": False, "error": block_reason})
+
+        obj.delete()
+        return JsonResponse({"success": True, "id": obj.id, "name": obj.name})
     return JsonResponse({"success": False, "error": "Invalid request."})
 
 def manage_task(request):
     from apps.farmer.models import CropSplit, Farm, FarmerStaff, FarmTask
     from apps.superadmin.models import TaskCategory, TaskPriority
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
 
     eco_modules = [
         {"name": "Dashboard", "icon": "ri-bar-chart-line", "active": False},
@@ -11047,18 +12600,31 @@ def manage_task(request):
         FarmTask.objects.filter(farmer__isnull=True, farm__farmer=farmer_prof).update(farmer=farmer_prof)
         FarmTask.objects.filter(farmer__isnull=True, associated_split__farm__farmer=farmer_prof).update(farmer=farmer_prof)
 
-    tasks = FarmTask.objects.filter(
+    tasks_qs = FarmTask.objects.filter(
         Q(farmer=farmer_prof) | Q(farm__farmer=farmer_prof) | Q(associated_split__farm__farmer=farmer_prof)
-    ).distinct().order_by('-created_at') if farmer_prof else FarmTask.objects.none()
+    ) if farmer_prof else FarmTask.objects.none()
+    if active_mgr and farmer_prof:
+        tasks_qs = tasks_qs.filter(_manager_task_q(active_mgr))
+    tasks = tasks_qs.distinct().order_by('-created_at')
     total_tasks = tasks.count()
     pending_tasks = tasks.filter(status='Pending').count()
     active_tasks = tasks.filter(status='In Progress').count()
     completed_tasks = tasks.filter(status='Completed').count()
     scheduled_tasks = tasks.filter(status='Scheduled').count()
 
-    farms = Farm.objects.filter(farmer=farmer_prof) if farmer_prof else Farm.objects.none()
-    workers = FarmerStaff.objects.filter(farmer=farmer_prof) if farmer_prof else FarmerStaff.objects.none()
+    farms_qs = Farm.objects.filter(farmer=farmer_prof) if farmer_prof else Farm.objects.none()
+    workers = FarmerStaff.objects.filter(farmer=farmer_prof, status="0") if farmer_prof else FarmerStaff.objects.none()
     crop_splits = CropSplit.objects.filter(farm__farmer=farmer_prof) if farmer_prof else CropSplit.objects.none()
+    if active_mgr and farmer_prof:
+        farms_qs = farms_qs.filter(_manager_farm_q(active_mgr)).distinct()
+        workers = workers.filter(_manager_staff_q(active_mgr)).distinct().order_by('name')
+        crop_splits = crop_splits.filter(_manager_split_q(active_mgr)).distinct()
+    elif farmer_prof:
+        workers = workers.order_by('name')
+
+    all_farms = farms_qs.order_by('land_name')
+    active_farms = farms_qs.exclude(health_indicator='Inactive').exclude(notes__icontains='[INACTIVE]').exclude(notes__icontains='[DOWNGRADE_INACTIVE]').order_by('land_name')
+    active_crop_splits = crop_splits.filter(farm__in=active_farms).exclude(stage='Inactive')
 
     # Blueprints logic
     blueprints = CropBlueprint.objects.filter(farmer=farmer_prof).order_by('-created_at') if farmer_prof else CropBlueprint.objects.none()
@@ -11084,18 +12650,21 @@ def manage_task(request):
         "active_tasks": active_tasks,
         "completed_tasks": completed_tasks,
         "scheduled_tasks": scheduled_tasks,
-        "farms": farms,
+        "farms": active_farms,
+        "all_farms": all_farms,
         "workers": workers,
-        "crop_splits": crop_splits,
+        "crop_splits": active_crop_splits,
         "blueprints": blueprints,
         "selected_blueprint": selected_blueprint,
         "stages": stages,
         "task_categories": task_categories,
-        "task_priorities": task_priorities
+        "task_priorities": task_priorities,
+        "is_acting_as_manager": bool(active_mgr),
+        "active_manager": active_mgr,
     })
 
 def add_farmer_blueprint(request):
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if request.method == 'POST' and farmer_prof:
         name = request.POST.get('crop_name')
         season = request.POST.get('cultivation_season')
@@ -11118,7 +12687,7 @@ def add_farmer_blueprint(request):
     return redirect('/farmer/manage_task/')
 
 def delete_farmer_blueprint(request):
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if request.method == 'POST' and farmer_prof:
         blueprint_id = request.POST.get('blueprint_id')
         bp = CropBlueprint.objects.filter(id=blueprint_id, farmer=farmer_prof).first()
@@ -11129,7 +12698,7 @@ def delete_farmer_blueprint(request):
     return redirect('/farmer/manage_task/')
 
 def add_farmer_blueprint_stage(request):
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if request.method == 'POST' and farmer_prof:
         blueprint_id = request.POST.get('blueprint_id')
         blueprint = CropBlueprint.objects.filter(id=blueprint_id, farmer=farmer_prof).first()
@@ -11152,7 +12721,7 @@ def add_farmer_blueprint_stage(request):
     return redirect('/farmer/manage_task/')
 
 def edit_farmer_blueprint_stage(request):
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if request.method == 'POST' and farmer_prof:
         stage_id = request.POST.get('stage_id')
         blueprint_id = request.POST.get('blueprint_id')
@@ -11170,7 +12739,7 @@ def edit_farmer_blueprint_stage(request):
     return redirect('/farmer/manage_task/')
 
 def delete_farmer_blueprint_stage(request):
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     if request.method == 'POST' and farmer_prof:
         stage_id = request.POST.get('stage_id')
         blueprint_id = request.POST.get('blueprint_id')
@@ -11181,12 +12750,16 @@ def delete_farmer_blueprint_stage(request):
         messages.success(request, 'Stage deleted successfully.')
         return redirect(f'/farmer/manage_task/?blueprint_id={blueprint_id}')
     return redirect('/farmer/manage_task/')
+@transaction.atomic
 def update_profile(request):
-    if request.method == "POST" and "pincode" in request.POST:
-        from apps.farmer.validation import pincode_error
-        error = pincode_error(request)
-        if error is not None:
-            return error
+    from apps.farmer.profile_validation import FarmerKYCForm, ProfileContactForm
+
+    def validation_error(form):
+        errors = {field: list(messages) for field, messages in form.errors.items()}
+        return JsonResponse({
+            'success': False, 'status': 'error', 'error': 'Correct the highlighted fields.',
+            'field_errors': errors,
+        }, status=400)
 
     if request.method == "POST":
         if request.user.is_authenticated:
@@ -11194,6 +12767,12 @@ def update_profile(request):
             active_role = request.session.get('active_role', 'farmer')
             is_manager_mode = (active_role == 'manager')
             is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.POST.get('is_ajax') == '1'
+            contact_fields = request.POST.copy()
+            contact_fields['name'] = next((
+                request.POST[key] for key in ('full_name', 'name', 'first_name', 'farmer_name') if key in request.POST
+            ), '')
+            if 'date_of_birth' not in request.POST and 'dob' in request.POST:
+                contact_fields['date_of_birth'] = request.POST['dob']
 
             # ---------------------------------------------------------
             # MANAGER MODE: Update Manager's OWN staff details (NOT Employer)
@@ -11204,18 +12783,21 @@ def update_profile(request):
                 if not staff_obj:
                     return JsonResponse({'success': False, 'error': 'Select an active workspace.'}, status=403)
 
-                name = (request.POST.get('name') or request.POST.get('first_name') or request.POST.get('farmer_name') or '').strip()
+                form = ProfileContactForm(contact_fields, require_mobile=True)
+                if not form.is_valid():
+                    return validation_error(form)
+                name = form.cleaned_data['name']
                 if name:
                     user.first_name = name
                     user.save()
                     if staff_obj:
                         staff_obj.name = name
 
-                mobile_number = (request.POST.get('mobile_number') or '').strip()
+                mobile_number = form.cleaned_data['mobile_number']
                 if mobile_number and staff_obj:
                     staff_obj.mobile_number = mobile_number
 
-                email = (request.POST.get('email') or '').strip()
+                email = form.cleaned_data['email']
                 if email:
                     user.email = email
                     user.save()
@@ -11223,7 +12805,7 @@ def update_profile(request):
                 if 'gender' in request.POST and staff_obj:
                     staff_obj.gender = request.POST.get('gender', '').strip()
 
-                dob_val = request.POST.get('date_of_birth') or request.POST.get('dob')
+                dob_val = form.cleaned_data['date_of_birth']
                 if dob_val and staff_obj:
                     try:
                         staff_obj.date_of_birth = dob_val
@@ -11269,9 +12851,32 @@ def update_profile(request):
             profile = get_farmer_profile(user)
             if not profile:
                 profile = getattr(user, 'profile', None)
+            if not profile:
+                return JsonResponse({'success': False, 'error': 'Profile not found.'}, status=404)
+
+            is_kyc = request.POST.get('profile_section') == 'kyc' or any(
+                field in request.POST for field in (
+                    'full_name', 'farmer_type', 'guardian_name', 'father_name', 'gender', 'aadhaar_number',
+                    'state', 'district', 'taluka', 'village', 'pincode', 'msme_number', 'company_name',
+                    'company_mobile_number', 'address', 'pan_number', 'pmkisan_id', 'educational_qualification',
+                )
+            ) or 'msme_certificate' in request.FILES
+            if is_kyc:
+                form = FarmerKYCForm(request.POST, request.FILES, profile=profile)
+            else:
+                form = ProfileContactForm(contact_fields)
+            if not form.is_valid():
+                return validation_error(form)
+            data = form.cleaned_data
+            if data['mobile_number'] and Profile.objects.exclude(pk=profile.pk).filter(mobile_number=data['mobile_number']).exists():
+                form.add_error('mobile_number', 'This mobile number is already used by another profile.')
+            if data.get('email') and Profile.objects.exclude(pk=profile.pk).filter(email__iexact=data['email']).exists():
+                form.add_error('email', 'This email is already used by another profile.')
+            if form.errors:
+                return validation_error(form)
 
             # 1. Update user fields
-            full_name = (request.POST.get('full_name') or request.POST.get('name') or request.POST.get('first_name') or request.POST.get('farmer_name') or '').strip()
+            full_name = data['full_name'] if is_kyc else data['name']
             if full_name:
                 user.first_name = full_name
                 if 'full_name' in request.POST or 'name' in request.POST or 'farmer_name' in request.POST:
@@ -11283,14 +12888,14 @@ def update_profile(request):
                 user.last_name = last_name.strip()
                 user.save()
 
-            email = request.POST.get('email')
+            email = data.get('email')
             if email:
                 user.email = email.strip()
                 user.save()
                 if profile:
                     profile.email = email.strip()
 
-            mobile_number = request.POST.get('mobile_number')
+            mobile_number = data['mobile_number']
             if mobile_number and profile:
                 profile.mobile_number = mobile_number.strip()
 
@@ -11300,90 +12905,23 @@ def update_profile(request):
                 if img_file.size <= 10 * 1024 * 1024:
                     profile.profile_image = img_file
 
-            # 3. Farmer Type (Individual vs Company)
-            farmer_type = request.POST.get('farmer_type')
-            if farmer_type and profile:
-                profile.farmer_type = farmer_type
+            if is_kyc:
+                for field in (
+                    'farmer_type', 'guardian_name', 'gender', 'date_of_birth', 'educational_qualification',
+                    'aadhaar_number', 'pmkisan_id', 'pan_number', 'state', 'district', 'taluka',
+                    'village', 'pincode', 'address',
+                ):
+                    setattr(profile, field, data[field])
+                profile.father_name = data['guardian_name']
+                profile.dob = data['date_of_birth']
+                if data['farmer_type'] == 'company':
+                    profile.company_name = data['company_name']
+                    profile.company_mobile_number = data['company_mobile_number']
+                    profile.msme_number = data['msme_number']
+                    if data['msme_certificate']:
+                        profile.msme_certificate = data['msme_certificate']
 
-            # 4. Company Specific Information
-            if profile:
-                if 'company_name' in request.POST:
-                    profile.company_name = request.POST.get('company_name', '').strip()
-                if 'company_mobile_number' in request.POST:
-                    profile.company_mobile_number = request.POST.get('company_mobile_number', '').strip()
-                if 'msme_number' in request.POST:
-                    profile.msme_number = request.POST.get('msme_number', '').strip()
-                if 'msme_certificate' in request.FILES:
-                    msme_file = request.FILES['msme_certificate']
-                    if msme_file.size <= 10 * 1024 * 1024:
-                        profile.msme_certificate = msme_file
-
-                # 5. Personal KYC Details
-                if 'aadhaar_number' in request.POST:
-                    profile.aadhaar_number = request.POST.get('aadhaar_number', '').strip()
-                if 'pmkisan_id' in request.POST:
-                    profile.pmkisan_id = request.POST.get('pmkisan_id', '').strip()
-                if 'pan_number' in request.POST:
-                    profile.pan_number = request.POST.get('pan_number', '').strip()
-                
-                # Father's / Husband's / Guardian Name
-                guardian_val = request.POST.get('guardian_name') or request.POST.get('father_name')
-                if guardian_val is not None:
-                    profile.guardian_name = guardian_val.strip()
-                    profile.father_name = guardian_val.strip()
-
-                if 'gender' in request.POST:
-                    profile.gender = request.POST.get('gender', '').strip()
-                
-                dob_val = request.POST.get('date_of_birth') or request.POST.get('dob')
-                if dob_val:
-                    try:
-                        profile.date_of_birth = dob_val
-                        profile.dob = dob_val
-                    except Exception:
-                        pass
-
-                if 'educational_qualification' in request.POST:
-                    profile.educational_qualification = request.POST.get('educational_qualification', '').strip()
-
-                # 6. Location / Address Details
-                if 'state' in request.POST:
-                    state_val = request.POST.get('state')
-                    if state_val:
-                        from apps.superadmin.models import State
-                        st = State.objects.filter(id=state_val).first() or State.objects.filter(name__iexact=state_val).first()
-                        profile.state = st
-                    else:
-                        profile.state = None
-
-                if 'district' in request.POST:
-                    district_val = request.POST.get('district')
-                    if district_val:
-                        from apps.superadmin.models import City
-                        ct = City.objects.filter(id=district_val).first() or City.objects.filter(name__iexact=district_val).first()
-                        profile.district = ct
-                    else:
-                        profile.district = None
-
-                if 'taluka' in request.POST:
-                    taluka_val = (request.POST.get('taluka') or '').strip()
-                    if taluka_val:
-                        if taluka_val.isdigit():
-                            from apps.superadmin.models import Taluk
-                            t_obj = Taluk.objects.filter(id=taluka_val).first()
-                            profile.taluka = t_obj.name if t_obj else taluka_val
-                        else:
-                            profile.taluka = taluka_val
-                    else:
-                        profile.taluka = ""
-                if 'village' in request.POST:
-                    profile.village = request.POST.get('village', '').strip()
-                if 'pincode' in request.POST:
-                    profile.pincode = request.POST.get('pincode', '').strip()
-                if 'address' in request.POST:
-                    profile.address = request.POST.get('address', '').strip()
-
-                profile.save()
+            profile.save()
 
             log_action(request, "Profile Updated", "Farmer profile information was updated.", icon_class="ri-user-settings-line", bg_color="primary")
 
@@ -11521,6 +13059,9 @@ def send_otp(request):
 def verify_otp_and_payment(request):
     if request.method == "POST":
         mobile_number = request.POST.get("mobile_number", "").strip()
+        from apps.superadmin.phone_utils import is_superadmin_phone
+        if is_superadmin_phone(mobile_number):
+            return JsonResponse({"status": "error", "message": "Super Admin accounts cannot register as a farmer."}, status=403)
         otp = request.POST.get("otp", "").strip()
         package_id = request.POST.get("package_id", "").strip()
 
@@ -11594,6 +13135,10 @@ def verify_payment(request):
         billing_cycle = normalize_billing_cycle(request.POST.get("billing_cycle", "monthly"))
         is_renewal = request.POST.get("is_renewal", "").strip().lower() in ["true", "1"]
 
+        from apps.superadmin.phone_utils import is_superadmin_phone
+        if is_superadmin_phone(mobile_number) or (request.user.is_authenticated and (request.user.is_superuser or is_superadmin_phone(request.user.username))):
+            return JsonResponse({"status": "error", "message": "Super Admin accounts cannot register or activate farmer plans."}, status=403)
+
         # Retrieve user and profile
         if request.user.is_authenticated:
             user = request.user
@@ -11607,6 +13152,8 @@ def verify_payment(request):
                 user = User.objects.filter(username=mobile_number).first()
                 if not user:
                     return JsonResponse({"status": "error", "message": "User not found."}, status=404)
+                if user.is_superuser or user.is_staff or is_superadmin_phone(user.username):
+                    return JsonResponse({"status": "error", "message": "Super Admin accounts cannot activate farmer plans."}, status=403)
                 profile = get_farmer_profile(user)
 
         if not profile:
@@ -11628,6 +13175,28 @@ def verify_payment(request):
         if not package:
             return JsonResponse({"status": "error", "message": "Selected plan not found."}, status=404)
 
+        def _vp_ids(raw, session_key):
+            import json
+            ids = None
+            if raw:
+                try:
+                    vals = json.loads(raw)
+                    if not isinstance(vals, list):
+                        vals = [vals]
+                except Exception:
+                    vals = [v for v in str(raw).split(',') if v.strip()]
+                ids = []
+                for v in vals:
+                    try:
+                        ids.append(int(v))
+                    except (TypeError, ValueError):
+                        pass
+            sess_val = request.session.pop(session_key, None)
+            return ids if ids is not None else sess_val
+
+        keep_farm_ids = _vp_ids(request.POST.get("keep_farm_ids"), 'pending_switch_keep_farm_ids')
+        keep_crop_ids = _vp_ids(request.POST.get("keep_crop_ids"), 'pending_switch_keep_crop_ids')
+
         success, err_msg, subscription, _ = complete_farmer_subscription_payment(
             farmer_profile=profile,
             package=package,
@@ -11638,6 +13207,8 @@ def verify_payment(request):
             is_renewal=is_renewal,
             mobile_number=mobile_number,
             request=request,
+            keep_farm_ids=keep_farm_ids,
+            keep_crop_ids=keep_crop_ids,
         )
         if not success or not subscription:
             return JsonResponse({"status": "error", "message": err_msg or "Payment verification failed."}, status=400)
@@ -11682,7 +13253,7 @@ def farmer_register(request):
     """
     from apps.superadmin.models import Package, State
     packages = Package.objects.filter(is_active=True).order_by('price')
-    states = State.objects.filter(status="0").order_by('name')
+    states = State.objects.filter(country__name__iexact='India').order_by('name')
     if not states.exists():
         states = State.objects.all().order_by('name')
 
@@ -11690,12 +13261,19 @@ def farmer_register(request):
     prefill_package_id = (request.GET.get('package_id') or '').strip()
     prefill_cycle = (request.GET.get('cycle') or 'monthly').strip().lower()
 
+    superadmin_error = None
+    from apps.superadmin.phone_utils import is_superadmin_phone
+    if prefill_mobile and is_superadmin_phone(prefill_mobile):
+        superadmin_error = "This mobile number is registered as Super Admin. Super Admin accounts cannot register as a farmer. Please use the Super Admin login portal."
+        prefill_mobile = ''
+
     context = {
         'packages': packages,
         'states': states,
         'prefill_mobile': prefill_mobile,
         'prefill_package_id': prefill_package_id,
         'prefill_cycle': prefill_cycle,
+        'superadmin_error': superadmin_error,
     }
     return render(request, "farmer/register.html", context)
 
@@ -11715,8 +13293,16 @@ def register_send_otp(request):
     if not clean_digits or len(clean_digits) < 10 or len(clean_digits) > 15:
         return JsonResponse({"status": "error", "message": "Please enter a valid 10-digit mobile number."}, status=400)
 
+    # Check if number belongs to Super Admin
+    from apps.superadmin.phone_utils import find_profile_by_phone, find_staff_by_phone, is_superadmin_phone
+    if is_superadmin_phone(mobile) or is_superadmin_phone(clean_digits):
+        return JsonResponse({
+            "status": "error",
+            "is_superadmin": True,
+            "message": "This mobile number is registered as Super Admin. Super Admin accounts cannot register as a farmer. Please use the Super Admin login portal."
+        }, status=403)
+
     # Check if number is already registered as an active farmer
-    from apps.superadmin.phone_utils import find_profile_by_phone, find_staff_by_phone
     existing_prof = find_profile_by_phone(clean_digits, role='farmer')
     if existing_prof:
         return JsonResponse({
@@ -11765,6 +13351,14 @@ def register_resend_otp(request):
         return JsonResponse({"status": "error", "message": "Invalid request method."}, status=405)
 
     mobile = request.session.get('reg_mobile')
+    from apps.superadmin.phone_utils import is_superadmin_phone
+    if is_superadmin_phone(mobile):
+        return JsonResponse({
+            "status": "error",
+            "is_superadmin": True,
+            "message": "Super Admin accounts cannot register as a farmer. Please use the Super Admin login portal."
+        }, status=403)
+
     if not mobile:
         return JsonResponse({"status": "error", "message": "Session expired. Please enter your mobile number again."}, status=400)
 
@@ -11796,6 +13390,15 @@ def register_verify_otp(request):
     if request.method != "POST":
         return JsonResponse({"status": "error", "message": "Invalid request method."}, status=405)
 
+    mobile = request.session.get('reg_mobile')
+    from apps.superadmin.phone_utils import is_superadmin_phone
+    if is_superadmin_phone(mobile):
+        return JsonResponse({
+            "status": "error",
+            "is_superadmin": True,
+            "message": "Super Admin accounts cannot register as a farmer. Please use the Super Admin login portal."
+        }, status=403)
+
     otp_entered = (request.POST.get('otp') or '').strip()
     session_otp = request.session.get('reg_otp')
     otp_time = request.session.get('reg_otp_time')
@@ -11824,6 +13427,15 @@ def register_save_profile(request):
     Step 2: Saves the basic profile data for the newly registered farmer.
     """
     if request.method == "POST":
+        mobile = request.session.get('reg_mobile') or (request.POST.get('mobile') or '').strip()
+        from apps.superadmin.phone_utils import is_superadmin_phone
+        if is_superadmin_phone(mobile):
+            return JsonResponse({
+                "status": "error",
+                "is_superadmin": True,
+                "message": "Super Admin accounts cannot register as a farmer. Please use the Super Admin login portal."
+            }, status=403)
+
         from apps.farmer.validation import pincode_error
         error = pincode_error(request)
         if error is not None:
@@ -11938,11 +13550,25 @@ def register_create_order(request):
 
     user_id = request.session.get('reg_user_id')
     mobile = request.session.get('reg_mobile')
+    from apps.superadmin.phone_utils import is_superadmin_phone
+    if is_superadmin_phone(mobile):
+        return JsonResponse({
+            "status": "error",
+            "is_superadmin": True,
+            "message": "Super Admin accounts cannot activate farmer subscription plans."
+        }, status=403)
+
     user = None
     if user_id:
         user = User.objects.filter(id=user_id).first()
     if not user and mobile:
         user = User.objects.filter(username=mobile).first()
+    if user and (user.is_superuser or user.is_staff or is_superadmin_phone(user.username)):
+        return JsonResponse({
+            "status": "error",
+            "is_superadmin": True,
+            "message": "Super Admin accounts cannot activate farmer subscription plans."
+        }, status=403)
 
     if not user:
         return JsonResponse({"status": "error", "message": "User session not found. Please complete profile details first."}, status=400)
@@ -11988,6 +13614,7 @@ def switch_plan(request):
     from apps.superadmin.subscription_utils import (
         calculate_plan_switch_quote,
         cancel_scheduled_subscription_switch,
+        check_package_downgrade_requirements,
         initiate_farmer_subscription_order,
         normalize_billing_cycle,
         schedule_subscription_switch,
@@ -12028,6 +13655,59 @@ def switch_plan(request):
                 if not ok:
                     return JsonResponse({'success': False, 'error': msg, 'quote': quote}, status=400)
                 return JsonResponse({'success': True, 'scheduled': True, 'message': msg, 'quote': quote})
+
+            if action == 'check_limits':
+                req_info = check_package_downgrade_requirements(farmer_profile, package)
+                return JsonResponse({'success': True, **req_info})
+
+            def _parse_id_list(raw):
+                if raw is None or raw == '':
+                    return None
+                if isinstance(raw, (list, tuple)):
+                    vals = raw
+                else:
+                    raw_s = str(raw).strip()
+                    try:
+                        vals = json.loads(raw_s)
+                        if not isinstance(vals, list):
+                            vals = [vals]
+                    except Exception:
+                        vals = [v for v in raw_s.split(',') if v.strip()]
+                out = []
+                for v in vals:
+                    try:
+                        out.append(int(v))
+                    except (TypeError, ValueError):
+                        pass
+                return out
+
+            raw_keep_farms = data.get('keep_farm_ids')
+            raw_keep_crops = data.get('keep_crop_ids')
+            keep_farm_ids = _parse_id_list(raw_keep_farms)
+            keep_crop_ids = _parse_id_list(raw_keep_crops)
+
+            req_info = check_package_downgrade_requirements(farmer_profile, package)
+            if req_info.get('requires_selection'):
+                if keep_farm_ids is None and keep_crop_ids is None:
+                    return JsonResponse({'success': False, 'requires_selection': True, **req_info})
+                kf = keep_farm_ids or []
+                kc = keep_crop_ids or []
+                farm_map = {f['id']: f for f in req_info['farms']}
+                kf = [i for i in kf if i in farm_map]
+                valid_crop_ids = {c['id'] for f in req_info['farms'] if f['id'] in kf for c in f['crops']}
+                kc = [i for i in kc if i in valid_crop_ids]
+                sel_area = sum(farm_map[i]['area'] for i in kf)
+                if req_info['max_lands'] is not None and len(kf) > req_info['max_lands']:
+                    return JsonResponse({'success': False, 'error': f"Select at most {req_info['max_lands']} farm(s) for this package."}, status=400)
+                if req_info['max_crops'] is not None and len(kc) > req_info['max_crops']:
+                    return JsonResponse({'success': False, 'error': f"Select at most {req_info['max_crops']} crop(s) for this package."}, status=400)
+                if req_info['max_acres'] is not None and sel_area > req_info['max_acres'] + 0.001:
+                    return JsonResponse({'success': False, 'error': f"Selected farms exceed the {req_info['max_acres']} acre limit of this package."}, status=400)
+                request.session['pending_switch_keep_farm_ids'] = kf
+                request.session['pending_switch_keep_crop_ids'] = kc
+            else:
+                request.session.pop('pending_switch_keep_farm_ids', None)
+                request.session.pop('pending_switch_keep_crop_ids', None)
 
             ok, err_msg, quote, order_payload = initiate_farmer_subscription_order(
                 farmer_profile=farmer_profile,
@@ -12183,7 +13863,7 @@ def farmer_reports_dashboard(request):
         StaffPayroll, StaffAttendance, StaffAdvance
     )
 
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
 
     customers_count = 0
     farms_count = 0
@@ -12279,37 +13959,38 @@ def farmer_reports_dashboard(request):
 
 def farmer_customer_report(request):
     from apps.farmer.models import FarmerCustomer
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     records = FarmerCustomer.objects.filter(farmer=farmer_prof).order_by('-id') if farmer_prof else FarmerCustomer.objects.none()
     return render(request, "farmer/reports/customer_report.html", {"records": records})
 
 def farmer_land_report(request):
     from apps.farmer.models import Farm
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     records = Farm.objects.filter(farmer=farmer_prof).order_by('-id') if farmer_prof else Farm.objects.none()
     return render(request, "farmer/reports/land_report.html", {"records": records})
 
 def farmer_expense_report(request):
     from apps.farmer.models import LedgerTransaction
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     records = LedgerTransaction.objects.filter(farm__farmer=farmer_prof, amount__lt=0).order_by('-close_date') if farmer_prof else LedgerTransaction.objects.none()
     return render(request, "farmer/reports/expense_report.html", {"records": records})
 
 def farmer_vendor_report(request):
     from apps.farmer.models import FarmerVendor
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     records = FarmerVendor.objects.filter(farmer=farmer_prof).order_by('-id') if farmer_prof else FarmerVendor.objects.none()
     return render(request, "farmer/reports/vendor_report.html", {"records": records})
 
 def farmer_salary_report(request):
     from apps.farmer.models import StaffPayroll
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     records = StaffPayroll.objects.filter(staff__farmer=farmer_prof).order_by('-id') if farmer_prof else StaffPayroll.objects.none()
     return render(request, "farmer/reports/salary_report.html", {"records": records})
 
 def farmer_attendance_report(request):
     from apps.farmer.models import StaffAttendance, FarmerStaff
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request)
+    active_mgr = get_active_manager_staff(request)
     if not farmer_prof:
         return render(request, "farmer/reports/attendance_report.html", {
             "records": [],
@@ -12322,8 +14003,11 @@ def farmer_attendance_report(request):
             "overall_rate": 0
         })
 
-    staff_list = FarmerStaff.objects.filter(farmer=farmer_prof).order_by('name')
-    records = StaffAttendance.objects.filter(staff__farmer=farmer_prof).select_related('staff', 'staff__designation').order_by('-date', '-id')
+    staff_list = FarmerStaff.objects.filter(farmer=farmer_prof)
+    if active_mgr:
+        staff_list = staff_list.filter(_manager_staff_q(active_mgr)).distinct()
+    staff_list = staff_list.order_by('name')
+    records = StaffAttendance.objects.filter(staff__in=staff_list).select_related('staff', 'staff__designation').order_by('-date', '-id')
 
     staff_summary = []
     total_present_count = 0
@@ -12371,7 +14055,7 @@ def farmer_attendance_report(request):
 
 def farmer_advance_report(request):
     from apps.farmer.models import StaffAdvance
-    farmer_prof = get_farmer_profile(request.user)
+    farmer_prof = get_farmer_profile(request) or get_farmer_profile(request.user)
     records = StaffAdvance.objects.filter(staff__farmer=farmer_prof).order_by('-date', '-id') if farmer_prof else StaffAdvance.objects.none()
     return render(request, "farmer/reports/advance_report.html", {"records": records})
 
